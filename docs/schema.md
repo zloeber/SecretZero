@@ -406,6 +406,24 @@ targets:
       overwrite: true
 ```
 
+### HashiCorp Vault KV Target Configuration
+
+```yaml
+targets:
+  - provider: vault
+    kind: kv
+    config:
+      path: myapp/config      # Secret path in the KV engine
+      mount_point: secret     # KV mount (default: secret)
+      version: 2              # KV engine version: 1 or 2 (default: 2)
+      key: value              # KV v2 field name within the path (default: value)
+      value_field: token      # Optional dot path selecting a field of a dict/JSON payload
+```
+
+Multiple secrets may share one KV v2 path by setting different `key` values;
+writes merge into the existing field map (check-and-set) instead of
+overwriting each other. See `docs/user-guide/targets/vault.md`.
+
 ## Generator Configuration
 
 ### Random Password
