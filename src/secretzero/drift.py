@@ -7,13 +7,22 @@ from pydantic import BaseModel, Field
 
 from secretzero.config import ConfigLoader
 from secretzero.environment_resolution import apply_target_profile, resolve_environment_context
+from secretzero.fingerprint import (
+    FingerprintError,
+    FingerprintPolicy,
+    compare_live_to_stored,
+    expose_fingerprint,
+    resolve_fingerprint,
+)
 from secretzero.local_secrets import (
     local_lockfile_path,
     resolve_lockfile_for_secret,
 )
 from secretzero.lockfile import Lockfile
+from secretzero.lockfile_state import verification_for_entry
 from secretzero.models import Secret, TargetConfig
 from secretzero.providers.registry import GLOBAL_PROVIDER_REGISTRY
+from secretzero.sync import SyncEngine
 
 
 class DriftStatus(BaseModel):
@@ -161,20 +170,32 @@ class DriftDetector:
                 },
             )
 
+        resolved = resolve_fingerprint(self.config, secret)
+        verification = verification_for_entry(lockfile_entry, configured_policy=resolved.policy)
+        exposed_hash = expose_fingerprint(resolved.policy, lockfile_entry.hash)
+
+        value_check = self._verify_live_value(secret, lockfile_entry, resolved)
+        if value_check is not None:
+            return value_check
+
         # Check if we can verify drift against targets
         # For now, we'll focus on file targets which we can read
         file_targets = self._get_file_targets(secret)
 
         if not file_targets:
+            details: dict[str, Any] = {
+                "reason": "no_file_targets",
+                "targets": targets,
+                "fingerprint_policy": resolved.policy.value,
+                "verification": verification,
+            }
+            if exposed_hash is not None:
+                details["lockfile_hash"] = exposed_hash
             return DriftStatus(
                 secret_name=secret.name,
                 has_drift=False,
                 message="No verifiable targets (file targets only)",
-                details={
-                    "reason": "no_file_targets",
-                    "lockfile_hash": lockfile_entry.hash,
-                    "targets": targets,
-                },
+                details=details,
             )
 
         # Check file targets for drift
@@ -201,11 +222,173 @@ class DriftDetector:
                 details=drift_details,
             )
 
+        resolved = resolve_fingerprint(self.config, secret)
+        verification = verification_for_entry(lockfile_entry, configured_policy=resolved.policy)
+        drift_details["fingerprint_policy"] = resolved.policy.value
+        drift_details["verification"] = verification
+        message = "No drift detected in file targets"
+        if resolved.policy == FingerprintPolicy.NONE or verification == "unknown":
+            message = "File targets exist; current secret value cannot be independently verified"
+            drift_details["reason"] = "verification_unknown"
+
         return DriftStatus(
             secret_name=secret.name,
             has_drift=False,
-            message="No drift detected in file targets",
+            message=message,
             details=drift_details,
+        )
+
+    def _verify_live_value(
+        self,
+        secret: Secret,
+        lockfile_entry: Any,
+        resolved: Any,
+    ) -> DriftStatus | None:
+        """Compare live target values or provider revisions when possible."""
+        engine = SyncEngine(
+            secretfile=self.config,
+            lockfile=self.lockfile,
+            secretfile_path=self.secretfile_path,
+            prompt_on_empty=False,
+            local_lockfile=self.local_lockfile,
+        )
+        retrieved: list[tuple[str, Any]] = []
+        revision_changed = False
+        revision_matched = False
+        for target in secret.targets:
+            tid = engine._build_target_id(target)
+            revision = engine._retrieve_revision_from_target(secret.name, target)
+            stored_revision = (lockfile_entry.target_revisions or {}).get(tid)
+            if (
+                isinstance(revision, dict)
+                and isinstance(stored_revision, dict)
+                and revision.get("immutable_version")
+                and stored_revision.get("immutable_version")
+            ):
+                comparable_keys = ("version_id", "version")
+                if any(
+                    revision.get(key) != stored_revision.get(key)
+                    for key in comparable_keys
+                    if key in revision or key in stored_revision
+                ):
+                    revision_changed = True
+                else:
+                    revision_matched = True
+            value = engine._retrieve_from_target(secret.name, target)
+            if value is not None:
+                retrieved.append((tid, value))
+
+        if revision_changed:
+            return DriftStatus(
+                secret_name=secret.name,
+                has_drift=True,
+                message="Provider revision changed since last sync",
+                details={
+                    "reason": "provider_revision_changed",
+                    "fingerprint_policy": resolved.policy.value,
+                    "verification": "changed",
+                    "verification_method": "provider_revision",
+                },
+            )
+
+        if resolved.policy == FingerprintPolicy.NONE:
+            if revision_matched and not retrieved:
+                return DriftStatus(
+                    secret_name=secret.name,
+                    has_drift=False,
+                    message="Provider revision matches last sync; value fingerprint is not stored",
+                    details={
+                        "reason": "provider_revision_match",
+                        "fingerprint_policy": resolved.policy.value,
+                        "verification": "verified",
+                        "verification_method": "provider_revision",
+                    },
+                )
+            if retrieved:
+                first = retrieved[0][1]
+                if any(item[1] != first for item in retrieved[1:]):
+                    return DriftStatus(
+                        secret_name=secret.name,
+                        has_drift=True,
+                        message="Target values are inconsistent",
+                        details={
+                            "reason": "target_value_mismatch",
+                            "fingerprint_policy": resolved.policy.value,
+                            "verification": "changed",
+                        },
+                    )
+            return None
+
+        if not retrieved or not lockfile_entry.hash:
+            return None
+
+        try:
+            comparison = compare_live_to_stored(
+                retrieved[0][1],
+                resolved,
+                lockfile_entry.hash,
+                stored_policy=lockfile_entry.effective_policy(),
+                stored_key_id=lockfile_entry.fingerprint_key_id,
+                stored_algorithm_version=lockfile_entry.fingerprint_algorithm_version,
+            )
+        except FingerprintError as exc:
+            return DriftStatus(
+                secret_name=secret.name,
+                has_drift=False,
+                message=str(exc),
+                details={
+                    "reason": "fingerprint_key_unavailable",
+                    "fingerprint_policy": resolved.policy.value,
+                    "verification": "unknown",
+                },
+            )
+
+        if comparison == "missing":
+            return None
+        if comparison == "incomparable":
+            return DriftStatus(
+                secret_name=secret.name,
+                has_drift=False,
+                message="Stored fingerprint cannot be compared under the active key or policy",
+                details={
+                    "reason": "fingerprint_not_comparable",
+                    "fingerprint_policy": resolved.policy.value,
+                    "verification": "unknown",
+                },
+            )
+        if comparison == "mismatch":
+            details = {
+                "reason": "fingerprint_mismatch",
+                "fingerprint_policy": resolved.policy.value,
+                "verification": "changed",
+                "verification_method": "fingerprint",
+            }
+            exposed = expose_fingerprint(resolved.policy, lockfile_entry.hash)
+            if exposed is not None:
+                details["lockfile_hash"] = exposed
+            return DriftStatus(
+                secret_name=secret.name,
+                has_drift=True,
+                message="Live target value does not match lockfile fingerprint",
+                details=details,
+            )
+        method = "fingerprint_previous_key" if comparison == "previous_match" else "fingerprint"
+        message = "Live target value matches lockfile fingerprint"
+        if comparison == "previous_match":
+            message = (
+                "Live target value matches the previous HMAC key; "
+                "re-sync to rewrite the fingerprint"
+            )
+        return DriftStatus(
+            secret_name=secret.name,
+            has_drift=False,
+            message=message,
+            details={
+                "reason": "fingerprint_match",
+                "fingerprint_policy": resolved.policy.value,
+                "verification": "verified",
+                "verification_method": method,
+            },
         )
 
     def _check_entra_blueprint_drift(self, secret: Secret) -> DriftStatus | None:

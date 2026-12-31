@@ -774,7 +774,7 @@ class DiscoveryAgent:
             "- PARENT_SYMBOL: innermost enclosing function or class name "
             "(e.g. MyService.fetch or handle_request); use module scope name if none\n"
             "- SYMBOL_FQN: fully qualified symbol string if inferable, else empty\n"
-            "- TREE_SITTER_SYMBOL_ID: GitNexus / Tree-sitter symbol id if known, else empty\n\n"
+            "- TREE_SITTER_SYMBOL_ID: Tree-sitter / codebase-memory symbol id if known, else empty\n\n"
             "Legacy 4-field lines (SECRET_NAME|description|generator_type|confidence) are accepted "
             "but prefer the full 8-field format.\n"
             "Only list genuine secrets, not placeholder values.\n"
@@ -939,8 +939,8 @@ class DiscoveryAgent:
     # ------------------------------------------------------------------
 
     def _write_discovery_bindings(self, candidates: list[SecretCandidate], root: Path) -> None:
-        """Persist symbol/source bindings for GitNexus ``secrets_overlay`` merging."""
-        out_dir = root / ".gitnexus"
+        """Persist symbol/source bindings for ``secrets_overlay`` merging."""
+        out_dir = root / ".secretzero"
         out_dir.mkdir(parents=True, exist_ok=True)
         bindings: dict[str, Any] = {}
         for c in candidates:

@@ -10,7 +10,7 @@ last_updated: 2026-04-10
 A Python CLI and optional API for declarative secrets-as-code workflows that validate, generate, sync, and audit secrets from `Secretfile.yml` into local and provider-backed targets using a hash-only lockfile.
 
 ## Non-Negotiables
-- Never store plaintext secret values in files, logs, or lockfile entries; only SHA-256 hashes are persisted.
+- Never store plaintext secret values in files, logs, or lockfile entries. Default lockfile fingerprints are SHA-256; Secretfiles may select keyed HMAC fingerprints or omit secret-derived fingerprints entirely.
 - Keep provider/generator/target dispatch in `BundleRegistry`; do not add provider-kind conditional chains in `SyncEngine`.
 - Use Pydantic v2 APIs only (`model_dump()` / `model_dump_json()`), never v1-style `.dict()` / `.json()`.
 - Register new providers/generators/targets through `_get_bundle_manifest()` and `_register_builtin_bundles()` (or entry points), not ad-hoc imports.

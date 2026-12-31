@@ -20,7 +20,7 @@ last_updated: 2026-05-13
 `secretzero backup` is environment-sensitive. Backup payloads can depend on lane-specific `.szvar` files, resolved lockfile paths, and target profiles, so treat backup/restore as a per-environment sync workflow rather than a single static file operation.
 
 ## Steps
-1. Run GitNexus impact on the CLI entrypoints you plan to edit (`backup_create_cmd`, `backup_restore_cmd`) and any helper you need to change.
+1. Use codebase-memory-mcp `trace_path` / `detect_changes` on the CLI entrypoints you plan to edit (`backup_create_cmd`, `backup_restore_cmd`) and any helper you need to change.
 2. Keep the manifest loading path aligned with the shared CLI helpers so root `--environment`, lane var files, and derived lockfile paths resolve the same way as `sync` and `status`.
 3. When no explicit environment is selected and `Secretfile.environments.profiles` exists, iterate every listed lane for backup creation and restoration. Use `--environment` to narrow to one lane.
 4. Treat plain backup payloads and encrypted payloads as separate modes. Plain mode should never require SOPS/AGE setup; encrypted mode should require explicit opt-in and be the only path that touches recipient resolution/decryption helpers.

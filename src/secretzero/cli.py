@@ -40,6 +40,13 @@ from secretzero.cli_format import format_command
 from secretzero.cli_mcp import mcp_group
 from secretzero.cli_providers import providers_group
 from secretzero.cli_skills import skills_group
+from secretzero.code_intel import (
+    emit_code_intel_sidecars,
+    format_blast_radius_cli,
+    print_impact_suggestion,
+    run_cbm_blast_radius,
+    run_cbm_index,
+)
 from secretzero.config import ConfigLoader
 from secretzero.drift import DriftDetector
 from secretzero.environment_resolution import (
@@ -47,18 +54,12 @@ from secretzero.environment_resolution import (
     apply_target_profile,
     resolve_environment_context,
 )
-from secretzero.gitnexus_intel import (
-    emit_gitnexus_sidecars,
-    format_blast_radius_cli,
-    print_impact_suggestion,
-    run_gitnexus_analyze_skills,
-    run_gitnexus_blast_radius,
-)
+from secretzero.fingerprint import expose_fingerprint, resolve_fingerprint
 from secretzero.graph import generate_graph
 from secretzero.ingest_preseed import describe_ingest_source_match, secret_names_for_ingest_source
 from secretzero.lockfile import Lockfile
 from secretzero.lockfile_import import run_lockfile_import
-from secretzero.lockfile_state import sync_state_for_secret_target
+from secretzero.lockfile_state import sync_state_for_secret_target, verification_for_entry
 from secretzero.manifest_plaintext import list_manifest_plaintext_violations
 from secretzero.models import SECRETFILE_MANIFEST_SPEC_VERSION, AgentMode, Secretfile
 from secretzero.policy import PolicyEngine
@@ -92,12 +93,12 @@ _environment_option = click.option(
 )
 
 
-def _should_emit_gitnexus_sidecar(
+def _should_emit_code_intel_sidecar(
     dry_run: bool,
     results: dict[str, Any],
     cleaned_entries: list[str],
 ) -> bool:
-    """Emit a GitNexus overlay only when sync actually changed lockfile state.
+    """Emit a secrets overlay only when sync actually changed lockfile state.
 
     ``secretfile_changed`` is a bool on every sync result (``False`` when the
     manifest is unchanged). Treat only a real change, stored secrets, or
@@ -110,19 +111,19 @@ def _should_emit_gitnexus_sidecar(
     return bool(results.get("secretfile_changed"))
 
 
-def _try_emit_gitnexus_sidecar(
+def _try_emit_code_intel_sidecar(
     file_path: Path, config: Secretfile, *, echo: bool = False
 ) -> dict[str, Any] | None:
     try:
-        summary = emit_gitnexus_sidecars(secretfile_path=file_path, secretfile=config)
-        if summary.get("skipped") and summary.get("reason") == "no_gitnexus_workspace":
+        summary = emit_code_intel_sidecars(secretfile_path=file_path, secretfile=config)
+        if summary.get("skipped") and summary.get("reason") == "no_secretzero_sidecar":
             return None
         if echo and not summary.get("skipped") and summary.get("secrets_overlay"):
-            console.print(f"[dim]GitNexus overlay:[/dim] {summary['secrets_overlay']}")
+            console.print(f"[dim]Secrets overlay:[/dim] {summary['secrets_overlay']}")
         return summary
     except Exception as exc:  # noqa: BLE001 — never block primary command
         if echo:
-            console.print(f"[dim]GitNexus overlay skipped:[/dim] {exc}")
+            console.print(f"[dim]Secrets overlay skipped:[/dim] {exc}")
         return {"error": str(exc)}
 
 
@@ -990,9 +991,17 @@ def status(
                 "status": "synced" if entry else "not_synced",
                 "targets": [{"provider": t.provider, "kind": t.kind} for t in secret.targets],
             }
+            resolved = resolve_fingerprint(config, secret)
+            secret_info["fingerprint_policy"] = resolved.policy.value
+            secret_info["verification"] = verification_for_entry(
+                entry, configured_policy=resolved.policy
+            )
             if entry:
                 secret_info["created_at"] = str(entry.created_at)
                 secret_info["updated_at"] = str(entry.updated_at)
+                exposed = expose_fingerprint(resolved.policy, entry.hash)
+                if exposed is not None:
+                    secret_info["hash"] = exposed
                 if entry.last_rotated:
                     secret_info["last_rotated"] = str(entry.last_rotated)
                     secret_info["rotation_count"] = entry.rotation_count
@@ -1238,8 +1247,17 @@ def _show_secret_status(secret, config, lock: Lockfile, verbose: bool) -> None:
                 f"   [dim]Last Rotated: {lock_entry.last_rotated} (count: {lock_entry.rotation_count})[/dim]"
             )
 
+        resolved = resolve_fingerprint(config, secret)
+        console.print(f"   [dim]Fingerprint policy: {resolved.policy.value}[/dim]")
+        console.print(
+            f"   [dim]Verification: {verification_for_entry(lock_entry, configured_policy=resolved.policy)}[/dim]"
+        )
         if verbose:
-            console.print(f"   [dim]Hash: {lock_entry.hash[:16]}...[/dim]")
+            exposed = expose_fingerprint(resolved.policy, lock_entry.hash)
+            if exposed:
+                console.print(f"   [dim]Hash: {exposed[:16]}...[/dim]")
+            elif resolved.policy.value == "none":
+                console.print("   [dim]Hash: omitted (fingerprint policy none)[/dim]")
 
     # Show template fields if applicable
     if is_template:
@@ -1269,7 +1287,12 @@ def _show_secret_status(secret, config, lock: Lockfile, verbose: bool) -> None:
                 )
 
                 if verbose and field_entry:
-                    console.print(f"         [dim]Hash: {field_entry.hash[:16]}...[/dim]")
+                    resolved = resolve_fingerprint(config, secret)
+                    exposed = expose_fingerprint(resolved.policy, field_entry.hash)
+                    if exposed:
+                        console.print(f"         [dim]Hash: {exposed[:16]}...[/dim]")
+                    elif resolved.policy.value == "none":
+                        console.print("         [dim]Hash: omitted (fingerprint policy none)[/dim]")
                     console.print(f"         [dim]Updated: {field_entry.updated_at}[/dim]")
 
                 # Show field-specific targets if any
@@ -1356,8 +1379,16 @@ def _show_target_status(
     target_hash = None
 
     if lock_entry and lock_entry.targets:
-        target_hash = lock_entry.targets.get(target_id)
-        is_synced = target_hash is not None
+        raw_target = lock_entry.targets.get(target_id)
+        if isinstance(raw_target, str):
+            target_hash = raw_target
+            is_synced = bool(raw_target)
+        elif isinstance(raw_target, dict):
+            target_hash = None
+            is_synced = bool(raw_target.get("tracked", True))
+        else:
+            target_hash = None
+            is_synced = target_id in lock_entry.targets
 
     # Status icon
     if is_synced:
@@ -1530,7 +1561,7 @@ def _show_target_config_details(
                 console.print(f"{config_indent}   {key}: {value}")
 
     # Show hash if verbose
-    if verbose and target_hash:
+    if verbose and isinstance(target_hash, str) and target_hash:
         console.print(f"{config_indent}[dim]Hash: {target_hash[:16]}...[/dim]")
 
 
@@ -2745,10 +2776,10 @@ def sync(
                 json_result["cleaned"] = cleaned_entries
             if refresh:
                 json_result["refresh"] = results.get("refresh")
-            if _should_emit_gitnexus_sidecar(dry_run, results, cleaned_entries):
-                gn = _try_emit_gitnexus_sidecar(file_path, config, echo=False)
-                if gn is not None:
-                    json_result["gitnexus"] = gn
+            if _should_emit_code_intel_sidecar(dry_run, results, cleaned_entries):
+                overlay = _try_emit_code_intel_sidecar(file_path, config, echo=False)
+                if overlay is not None:
+                    json_result["secrets_overlay"] = overlay
             click.echo(json.dumps(json_result, indent=2, default=str))
             # Mirror text mode: persist lockfile after sync (JSON path used to return here without saving).
             if not dry_run:
@@ -2996,8 +3027,8 @@ def sync(
                         "\n[yellow]⚠[/yellow]  Lockfile not saved (no secrets stored successfully)"
                     )
 
-            if _should_emit_gitnexus_sidecar(dry_run, results, cleaned_entries):
-                _try_emit_gitnexus_sidecar(file_path, config, echo=True)
+            if _should_emit_code_intel_sidecar(dry_run, results, cleaned_entries):
+                _try_emit_code_intel_sidecar(file_path, config, echo=True)
 
         if dry_run:
             console.print(
@@ -3259,7 +3290,15 @@ def _show_secret_brief(info: dict) -> None:
     if info["exists_in_lockfile"]:
         table.add_row("Created", info["created_at"])
         table.add_row("Updated", info["updated_at"])
-        table.add_row("Hash", info["hash"][:16] + "...")
+        if info.get("fingerprint_policy"):
+            table.add_row("Fingerprint policy", str(info["fingerprint_policy"]))
+        if info.get("verification"):
+            table.add_row("Verification", str(info["verification"]))
+        hash_val = info.get("hash")
+        if hash_val:
+            table.add_row("Hash", str(hash_val)[:16] + "...")
+        elif info.get("fingerprint_policy") == "none":
+            table.add_row("Hash", "omitted (fingerprint policy none)")
 
     console.print(table)
 
@@ -3297,9 +3336,15 @@ def _show_secret_detailed(secret, info: dict, config) -> None:
         if info.get("exists_in_lockfile"):
             table.add_row("Created", info.get("created_at", "N/A"))
             table.add_row("Updated", info.get("updated_at", "N/A"))
+            if info.get("fingerprint_policy"):
+                table.add_row("Fingerprint policy", str(info["fingerprint_policy"]))
+            if info.get("verification"):
+                table.add_row("Verification", str(info["verification"]))
             hash_val = info.get("hash", "")
             if hash_val:
                 table.add_row("Hash", hash_val[:16] + "...")
+            elif info.get("fingerprint_policy") == "none":
+                table.add_row("Hash", "omitted (fingerprint policy none)")
 
     console.print(table)
 
@@ -3632,18 +3677,18 @@ def get(
     if reveal and result["revealable"]:
         response["value"] = result["value"]
 
-    gn_summary = _try_emit_gitnexus_sidecar(file_path, config, echo=False)
-    if gn_summary is not None:
-        response["gitnexus"] = gn_summary
+    overlay_summary = _try_emit_code_intel_sidecar(file_path, config, echo=False)
+    if overlay_summary is not None:
+        response["secrets_overlay"] = overlay_summary
 
     if output_format == "json":
         click.echo(json.dumps(response, indent=2))
         return
 
-    if gn_summary and not gn_summary.get("skipped"):
-        p = gn_summary.get("secrets_overlay")
+    if overlay_summary and not overlay_summary.get("skipped"):
+        p = overlay_summary.get("secrets_overlay")
         if p:
-            console.print(f"[dim]GitNexus overlay:[/dim] {p}")
+            console.print(f"[dim]Secrets overlay:[/dim] {p}")
 
     console.print("[bold]Secret Retrieval[/bold]")
     console.print(f"  Provider: [cyan]{response['provider']}[/cyan]")
@@ -3713,8 +3758,8 @@ def get(
     "--trigger-reindex",
     is_flag=True,
     help=(
-        "After a successful rotation, run `gitnexus analyze --skills` in the Secretfile directory "
-        "(requires GitNexus CLI on PATH)."
+        "After a successful rotation, re-index the repository with codebase-memory-mcp "
+        "(requires `codebase-memory-mcp` on PATH)."
     ),
 )
 @click.argument("secret_name", required=False)
@@ -3917,8 +3962,8 @@ def rotate(
                 and results.get("secrets_generated", 0) > 0
                 and not results.get("errors")
             ):
-                proc = run_gitnexus_analyze_skills(file_path.parent)
-                payload["gitnexus_reindex"] = {
+                proc = run_cbm_index(file_path.parent)
+                payload["codebase_memory_reindex"] = {
                     "returncode": proc.returncode,
                     "stdout": proc.stdout[-8000:] if proc.stdout else "",
                     "stderr": proc.stderr[-8000:] if proc.stderr else "",
@@ -3937,14 +3982,14 @@ def rotate(
                 and results.get("secrets_generated", 0) > 0
                 and not results.get("errors")
             ):
-                proc = run_gitnexus_analyze_skills(file_path.parent)
+                proc = run_cbm_index(file_path.parent)
                 if proc.returncode == 0:
                     console.print(
-                        "[dim]GitNexus re-index:[/dim] gitnexus analyze --skills completed"
+                        "[dim]codebase-memory-mcp re-index:[/dim] index_repository completed"
                     )
                 else:
                     console.print(
-                        f"[yellow]GitNexus re-index exited {proc.returncode}[/yellow]"
+                        f"[yellow]codebase-memory-mcp re-index exited {proc.returncode}[/yellow]"
                         + (f": {proc.stderr.strip()}" if proc.stderr else "")
                     )
 
@@ -5899,18 +5944,18 @@ def detect(directory: str, output_format: str, output: str | None, all_keys: boo
         console.print(f"[dim]{fragment}[/dim]")
 
 
-@main.group("gitnexus")
-def gitnexus_group() -> None:
-    """GitNexus knowledge-graph bridge commands (optional GitNexus CLI on PATH)."""
+@main.group("cbm")
+def cbm_group() -> None:
+    """codebase-memory-mcp bridge commands (optional CBM CLI on PATH)."""
 
 
-@gitnexus_group.command("blast-radius")
+@cbm_group.command("blast-radius")
 @click.option(
     "--symbol",
     "-s",
     "symbol_fqn",
     required=True,
-    help="Fully qualified symbol name to pass to GitNexus impact analysis",
+    help="Function or symbol name to pass to codebase-memory-mcp trace_path",
 )
 @click.option(
     "--cwd",
@@ -5924,10 +5969,10 @@ def gitnexus_group() -> None:
     is_flag=True,
     help="Print raw subprocess result as JSON",
 )
-def gitnexus_blast_radius_cmd(symbol_fqn: str, cwd: str | None, as_json: bool) -> None:
-    """Run GitNexus impact analysis for blast-radius / security review."""
+def cbm_blast_radius_cmd(symbol_fqn: str, cwd: str | None, as_json: bool) -> None:
+    """Run codebase-memory-mcp inbound trace for blast-radius / security review."""
     root = Path(cwd).resolve() if cwd else Path.cwd()
-    proc = run_gitnexus_blast_radius(symbol_fqn, cwd=root)
+    proc = run_cbm_blast_radius(symbol_fqn, cwd=root)
     if as_json:
         click.echo(
             json.dumps(
@@ -5950,7 +5995,52 @@ def gitnexus_blast_radius_cmd(symbol_fqn: str, cwd: str | None, as_json: bool) -
     if out:
         console.print(out)
     else:
-        console.print("[dim](no output from gitnexus)[/dim]")
+        console.print("[dim](no output from codebase-memory-mcp)[/dim]")
+    sys.exit(EXIT_SUCCESS if proc.returncode == 0 else EXIT_UNKNOWN_ERROR)
+
+
+@cbm_group.command("index")
+@click.option(
+    "--cwd",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True),
+    default=None,
+    help="Repository root (default: current working directory)",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print raw subprocess result as JSON",
+)
+def cbm_index_cmd(cwd: str | None, as_json: bool) -> None:
+    """Index the repository with codebase-memory-mcp."""
+    root = Path(cwd).resolve() if cwd else Path.cwd()
+    proc = run_cbm_index(root)
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                },
+                indent=2,
+            )
+        )
+        if proc.returncode == 127:
+            sys.exit(EXIT_MISSING_DEPENDENCY)
+        sys.exit(EXIT_SUCCESS if proc.returncode == 0 else EXIT_UNKNOWN_ERROR)
+    if proc.returncode == 127:
+        console.print(
+            "[red]codebase-memory-mcp not found on PATH.[/red] "
+            "Install from https://github.com/DeusData/codebase-memory-mcp"
+        )
+        sys.exit(EXIT_MISSING_DEPENDENCY)
+    out = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+    if out:
+        console.print(out)
+    else:
+        console.print("[dim](no output from codebase-memory-mcp)[/dim]")
     sys.exit(EXIT_SUCCESS if proc.returncode == 0 else EXIT_UNKNOWN_ERROR)
 
 

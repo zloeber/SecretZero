@@ -1,0 +1,55 @@
+# Example: configurable secret fingerprint policies.
+# HMAC key material is never stored in this file. For keyed mode set:
+#   export SZ_FINGERPRINT_KEY=...   # at least 16 bytes
+#   export SZ_FINGERPRINT_KEY_ID=prod-2026
+#
+# standard: unkeyed SHA-256 fingerprints (legacy default)
+# keyed:    HMAC-SHA256 fingerprints
+# none:     manage the credential without persisting a secret-derived fingerprint
+
+fingerprint:
+  policy: standard
+  key_id: default
+
+providers:
+  local:
+    kind: local
+
+secrets:
+  - name: generated_service_key
+    kind: random_password
+    fingerprint: standard
+    config:
+      length: 32
+    targets:
+      - provider: local
+        kind: file
+        config:
+          path: .env.fingerprint-demo
+          format: dotenv
+
+  - name: api_token
+    kind: static
+    fingerprint:
+      policy: keyed
+      key_id: prod-2026
+    config:
+      default: null
+    targets:
+      - provider: local
+        kind: file
+        config:
+          path: .env.fingerprint-demo
+          format: dotenv
+
+  - name: database_password
+    kind: static
+    fingerprint: none
+    config:
+      default: null
+    targets:
+      - provider: local
+        kind: file
+        config:
+          path: .env.fingerprint-demo
+          format: dotenv

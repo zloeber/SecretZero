@@ -24,6 +24,11 @@
       "env": {
         "MISE_EXPERIMENTAL": "1"
       }
+    },
+    "codebase-memory-mcp": {
+      "command": "codebase-memory-mcp",
+      "args": [],
+      "type": "stdio"
     }
   },
   "inputs": []

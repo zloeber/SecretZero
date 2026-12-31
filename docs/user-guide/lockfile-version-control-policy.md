@@ -10,11 +10,13 @@ SecretZero lockfiles (default `.gitsecrets.lock`) capture deployment state and a
 
 Commit lockfiles to version control.
 
-The lockfile contains hashes and metadata (timestamps, target sync state, rotation/provenance data), not secret values. Committing enables:
+The lockfile contains fingerprints and metadata (timestamps, target sync state, rotation/provenance data), not secret values. Committing enables:
 
 - deterministic idempotent sync behavior across collaborators and CI
 - auditable history for change review and compliance evidence
 - drift/rotation workflows that rely on shared state
+
+Unkeyed (`standard`) fingerprints can enable offline guessing of predictable secrets. Use `keyed` or `none` when that exposure is unacceptable. See [Fingerprint Policies](fingerprint-policies.md).
 
 ## Environment strategy (GitOps/IaC)
 

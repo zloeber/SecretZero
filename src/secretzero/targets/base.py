@@ -64,6 +64,16 @@ class BaseTarget(ABC):
         # Subclasses should override to provide specific validation
         return True, None
 
+    def retrieve_revision(self, secret_name: str) -> dict[str, Any] | None:
+        """Return non-secret provider revision metadata when the target supports it.
+
+        Revision identifiers can show that a versioned provider object is unchanged.
+        They are not a substitute for value fingerprints unless the provider
+        version is immutable and uniquely identifies the stored value.
+        """
+        _ = secret_name
+        return None
+
     def resolve_target_id(self, secret_name: str) -> str | None:
         """Return a dynamic lockfile target ID after a successful store.
 

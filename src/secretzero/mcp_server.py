@@ -20,13 +20,19 @@ from secretzero.agent_context import env_sz_agent_mode, spill_guard_active
 from secretzero.config import ConfigLoader
 from secretzero.drift import DriftDetector
 from secretzero.environment_resolution import apply_target_profile, resolve_environment_context
+from secretzero.fingerprint import expose_fingerprint, resolve_fingerprint
 from secretzero.local_secrets import (
     load_lockfile_pair,
     resolve_lockfile_for_secret,
     save_lockfile_pair,
 )
 from secretzero.lockfile import Lockfile
-from secretzero.lockfile_state import sync_state_for_secret_target, target_id
+from secretzero.lockfile_state import (
+    lock_hash_for_target,
+    sync_state_for_secret_target,
+    target_id,
+    verification_for_entry,
+)
 from secretzero.models import Secretfile
 from secretzero.provider_identity import collect_provider_identity_rows
 from secretzero.rotation import should_rotate_secret
@@ -68,9 +74,11 @@ _SZ_DISCOVER_DESC = (
 )
 
 _SZ_STATUS_DESC = (
-    "Return lockfile metadata for the workspace: SHA-256 hashes, rotation "
-    "history, per-target sync state, Secretfile tracking, and provider identity. "
-    "Metadata only — no plaintext values."
+    "Return lockfile metadata for the workspace: fingerprint policy, verification "
+    "state, optional fingerprints, rotation history, per-target sync state, "
+    "Secretfile tracking, and provider identity. Metadata only — no plaintext values. "
+    "Hashless secrets omit fingerprints and report verification unknown unless "
+    "provider revision metadata can establish a match."
 )
 
 _SZ_ROTATE_DESC = (
@@ -256,20 +264,26 @@ def _build_status_payload(
         )
 
     engine = _build_sync_engine(paths, config, lock, secretfile_content, local_lock)
+    lock.bind_secretfile(config)
+    if local_lock is not None:
+        local_lock.bind_secretfile(config)
     sync_readiness = engine.preflight_sync_readiness()
 
     secrets_data: list[dict[str, Any]] = []
     for secret in config.secrets:
         secret_lock = resolve_lockfile_for_secret(lock, local_lock, secret)
         entry = secret_lock.get_secret_info(secret.name)
+        resolved = resolve_fingerprint(config, secret)
         targets_meta: list[dict[str, Any]] = []
         for target in secret.targets:
             tid = target_id(target)
             locked_hash = None
-            if entry and entry.targets:
-                locked_hash = entry.targets.get(tid)
+            if entry:
+                locked_hash = lock_hash_for_target(
+                    entry, tid, target, siblings=list(secret.targets)
+                )
             state = sync_state_for_secret_target(
-                lock,
+                secret_lock,
                 secret.name,
                 target,
                 secret=secret,
@@ -277,15 +291,16 @@ def _build_status_payload(
                 secretfile_path=paths.secretfile,
                 secretfile_content=secretfile_content,
             )
-            targets_meta.append(
-                {
-                    "target_id": tid,
-                    "provider": target.provider,
-                    "kind": str(target.kind),
-                    "sync_state": state,
-                    "hash": locked_hash,
-                }
-            )
+            target_row: dict[str, Any] = {
+                "target_id": tid,
+                "provider": target.provider,
+                "kind": str(target.kind),
+                "sync_state": state,
+            }
+            exposed_target = expose_fingerprint(resolved.policy, locked_hash)
+            if exposed_target is not None:
+                target_row["hash"] = exposed_target
+            targets_meta.append(target_row)
 
         secret_info: dict[str, Any] = {
             "name": secret.name,
@@ -293,17 +308,30 @@ def _build_status_payload(
             "one_time": secret.one_time,
             "rotation_period": secret.rotation_period,
             "status": "synced" if entry else "not_synced",
+            "fingerprint_policy": resolved.policy.value,
+            "verification": verification_for_entry(entry, configured_policy=resolved.policy),
             "targets": targets_meta,
         }
         if entry:
-            secret_info["hash"] = entry.hash
+            exposed = expose_fingerprint(resolved.policy, entry.hash)
+            if exposed is not None:
+                secret_info["hash"] = exposed
             secret_info["definition_hash"] = entry.definition_hash
             secret_info["created_at"] = entry.created_at
             secret_info["updated_at"] = entry.updated_at
+            if entry.fingerprint_algorithm:
+                secret_info["fingerprint_algorithm"] = entry.fingerprint_algorithm
+            if entry.fingerprint_key_id and resolved.policy.value == "keyed":
+                secret_info["fingerprint_key_id"] = entry.fingerprint_key_id
+            if entry.verification_method:
+                secret_info["verification_method"] = entry.verification_method
             if entry.last_rotated:
                 secret_info["last_rotated"] = entry.last_rotated
                 secret_info["rotation_count"] = entry.rotation_count
-            secret_info["target_hashes"] = dict(entry.targets)
+            if resolved.policy.value != "none":
+                secret_info["target_hashes"] = {
+                    tid: digest for tid, digest in entry.targets.items() if isinstance(digest, str)
+                }
         secrets_data.append(secret_info)
 
     return _sanitize_payload(

@@ -29,6 +29,8 @@ htmlcov/
 # SecretZero specific
 #.gitsecrets.lock
 .gitsecrets.local.lock
+.secretzero/fingerprint.key
+*.fingerprint.key
 mcp_config.json
 secret_results.json
 .env.*
@@ -46,4 +48,7 @@ node_modules
 secret_reports_*
 .secretzero_audit.log
 .gitnexus
+.secretzero/secrets_overlay.json
+.secretzero/discovery_bindings.json
+.codebase-memory
 docs/superpowers
