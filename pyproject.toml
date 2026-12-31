@@ -129,7 +129,8 @@ vercel = [
     "requests>=2.34.2",
 ]
 keeper = [
-    "keepercommander>=18.1.9",
+    # Temporarily unpublished: keepercommander pulls fpdf2 -> pillow 13.0.0
+    # (CVE-2026-137940). Restore keepercommander after Pillow 13.1.0 ships.
 ]
 azure-devops = []
 terraform-cloud = [
@@ -189,7 +190,6 @@ all = [
     "fastapi>=0.162.2",
     "uvicorn[standard]>=0.54.0",
     "python-multipart>=0.0.34",
-    "keepercommander>=18.1.9",
 ]
 mcp = [
     # 1.x (FastMCP) and 2.x (MCPServer) are both supported via create_mcp_server shim.
