@@ -2,7 +2,7 @@
 name = "secretzero"
 dynamic = ["version"]
 #version = "0.1.0"
-description = "A secrets orchestration, lifecycle, and bootstrap engine for code repositories"
+description = "Declarative credential lifecycle and bootstrap infrastructure for AI agents and applications"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {text = "Apache-2.0"}

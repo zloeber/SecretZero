@@ -17,7 +17,9 @@ edges:
 last_updated: 2026-12-31
 ---
 
-# Session Bootstrap
+# SecretZero Session Bootstrap
+
+Positioning: **Give AI agents capabilities, not custody of credentials.**
 
 If you haven't already read `AGENTS.md`, read it now — it contains the project identity, non-negotiables, and commands.
 

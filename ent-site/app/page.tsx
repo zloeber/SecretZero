@@ -8,27 +8,27 @@ export default function Page() {
     <main className="page">
       <header className="top-nav">
         <a href="/" className="brand">
-          SecretZero Enterprise
+          SecretZero
         </a>
         <a href="#waitlist" className="btn primary">
-          Join waitlist
+          Enterprise updates
         </a>
       </header>
 
       <section className="hero">
         <div className="hero-text">
-          <p className="eyebrow">Enterprise AI Agent Security</p>
-          <h1>From secret-zero chaos to governed, auditable delivery.</h1>
+          <p className="eyebrow">Credential lifecycle infrastructure for AI agents</p>
+          <h1>Give AI agents capabilities, not custody of credentials.</h1>
           <p className="sub">
-            Deploy secure agent identity and secret lifecycle workflows with human-safe seeding paths
-            and policy-backed automation.
+            SecretZero provides declarative, auditable credential provisioning and lifecycle
+            management for AI agents, applications, and infrastructure.
           </p>
           <div className="hero-actions">
             <a className="btn primary" href="#waitlist">
-              Get launch updates
+              Get enterprise updates
             </a>
             <a className="btn secondary" href="https://github.com/zloeber/SecretZero">
-              Explore OSS core
+              Start with OSS
             </a>
           </div>
         </div>

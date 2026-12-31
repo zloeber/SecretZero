@@ -1,7 +1,7 @@
 export function WorkflowDiagrams() {
   return (
     <section className="section block">
-      <h2>Built-in workflow diagrams</h2>
+      <h2>Credential lifecycle, with human control where it matters</h2>
       <p className="sub">
         Architecture and control loops are visible by default for platform and security reviewers.
       </p>

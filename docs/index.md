@@ -78,14 +78,15 @@ If you have ever asked any of these questions about a new or existing git projec
 - If I needed to bootstrap this entire project from scratch would I be able to do so without manually handling any secrets?
 - How do I document my project's secrets surface area and requirements?
 
-## Secrets Orchestration, Lifecycle, and Bootstrap Engine
+## Give AI agents capabilities, not custody of credentials
 
-SecretZero is a secrets management tool that automates the creation, seeding, and lifecycle management of project secrets through a declarative, schema-driven workflow. Think of it as:
+SecretZero is a declarative, auditable credential lifecycle and bootstrap layer for AI
+agents, applications, and infrastructure. It models credential requirements and
+destinations, provisions or synchronizes authorized values, tracks provenance and drift,
+and supports rotation.
 
-- **Terraform for secrets lifecycle** - Declarative configuration for all your secrets
-- **Renovate for credentials** - Automated rotation and lifecycle management
-- **npm/yarn for secret dependencies** - Dependency graph and lockfile tracking
-- **A compliance tool** - Built-in policies for SOC2, ISO27001, and custom requirements
+SecretZero complements existing secret stores and infrastructure. It does not replace
+Vault, AWS Secrets Manager, Infisical, or another provider.
 
 !!! info "🔒 Local-First Discovery"
     The `discover` command uses **local AI models (Ollama)** by default. **No sensitive project data is sent to external services.** All secret analysis happens on your machine. Optional remote LLM providers (OpenAI, Anthropic) require explicit configuration.
@@ -117,20 +118,22 @@ metadata:
   description: Production secrets configuration
 
 secrets:
-  database_password:
-    template:
-      type: password
-      fields:
-        - name: value
-          generator:
-            type: random-password
-            length: 32
+  - name: database_password
+    kind: random_password
+    config:
+      length: 32
+      special: true
     targets:
-      - type: aws-secretsmanager
-        name: /prod/db/password
-      - type: local-file
-        path: .env
-        format: dotenv
+      - provider: aws
+        kind: secrets_manager
+        config:
+          name: /prod/db/password
+      - provider: local
+        kind: file
+        config:
+          path: .env
+          format: dotenv
+          merge: true
 ```
 
 ## Key Features

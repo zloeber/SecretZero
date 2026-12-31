@@ -1,328 +1,180 @@
-# SecretZero™
-<!-- agent-entrypoint:
-intent: executable-tool
-primary_workflow: usage-first
-install: uv tool install -U "secretzero[all]"
+# SecretZero
 
-bootstrap:
-  - export SZ_AGENT_MODE=true
-  - secretzero agent list --format json
-  - secretzero agent adopt --dry-run --format json
-  - secretzero agent adopt --preseed-lockfile --format json
-  - secretzero agent sync --json
+**Give AI agents capabilities, not custody of credentials.**
 
-authoritative:
-  - ./AGENTS.md
+SecretZero is an open-source, declarative credential lifecycle and bootstrap layer for AI
+agents, applications, and infrastructure. It helps teams define credential requirements,
+provision or synchronize values across supported providers, track provenance and drift, and
+manage rotation through one auditable workflow.
 
-skills:
-  adopt: ./skills/secretzero-agent-adopt/SKILL.md
-  agent: ./skills/secretzero-agent/SKILL.md
-  author: ./skills/secretzero-author/SKILL.md
-  handle: ./skills/secretzero-handle/SKILL.md
+SecretZero complements existing secret stores and infrastructure; it does not replace them.
+It interoperates with AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, GitHub and
+GitLab, Kubernetes, local files, and other supported destinations.
 
-skill_urls:
-  - https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-agent-adopt/SKILL.md
-  - https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-agent/SKILL.md
-  - https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-author/SKILL.md
-  - https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-handle/SKILL.md
-
-skills_download: curl -fsSL https://raw.githubusercontent.com/zloeber/SecretZero/main/scripts/download-secretzero-skills.zsh | bash -s -- ./skills
-
-hermes_install:
-  - hermes skills install https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-agent-adopt/SKILL.md
-  - hermes skills install https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-agent/SKILL.md
-  - hermes skills install https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-author/SKILL.md
-  - hermes skills install https://raw.githubusercontent.com/zloeber/SecretZero/main/skills/secretzero-handle/SKILL.md
-
-agent_targets:
-  discover: secretzero agent list --format json
-  adopt: secretzero agent adopt --format json
-  adopt_gitops: secretzero agent adopt --output-dir ./agents/hermes --template --format json
-  sync: secretzero agent sync --json
-
-notes:
-  - secretzero agent backup is an alias of agent adopt (not secretzero backup create)
-  - OpenClaw auto-loads workspace /skills; Hermes uses skills.external_dirs in ~/.hermes/config.yaml
--->
-<div align="center">
-<a href="https://secret0.com/">
-<img src="docs/inc/secret0_angel_small.png" width="520" alt="Secret0 logo">
-</a>
-</div>
-
-<p align="center">
-    <a href="https://github.com/zloeber/SecretZero/releases/latest">
-        <img src="https://img.shields.io/github/v/release/zloeber/SecretZero?color=blue&label=Latest%20Release" alt="Latest Release">
-    </a>
-    <a href="https://github.com/zloeber/SecretZero/blob/main/LICENSE">
-        <img src="https://img.shields.io/badge/License-Apache--2.0-ffffff?labelColor=d4eaf7&color=2e6cc4" alt="License: Apache 2.0">
-    </a>
-    <a href="https://deepwiki.com/zloeber/SecretZero">
-        <img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg">
-    </a>
-    <img src="https://img.shields.io/badge/status-stable-green.svg" alt="Status: Stable">
-    <img src="https://img.shields.io/badge/python-3.12+-blue.svg" alt="Python 3.12+">
-    <img src="https://img.shields.io/badge/Entra-Agent%20ID%20Preview-5B2C87.svg" alt="Entra Agent ID Preview">
-    <img src="https://github.com/zloeber/SecretZero/actions/workflows/test.yaml/badge.svg" alt="Tests">
-    <img src="https://github.com/zloeber/SecretZero/actions/workflows/docker.yaml/badge.svg" alt="Build">
-</p>
-
-SecretZero is a secrets as code management tool that automates the creation, seeding, and lifecycle management of project secrets through self-documenting declarative manifests. The very first secrets you seed for a new project or environment (known in the industry as 'secret-zero') are often the most difficult to track, maintain, seed, audit, and rotate. SecretZero aims to be an answer to this madness.
-
-## The Problem
-
-If you have ever asked any of these questions about a new or existing codebase then SecretZero is for you!
-
-- Where are all the secrets in my project?
-- How do I generate new secrets, api keys, or certificates to deploy a whole new environment or application deployment?
-- When were my critical project secrets last rotated?
-- If I needed to bootstrap this entire project from scratch would I be able to do so without manually handling any secrets?
-- How do I document my project's secrets surface area and requirements?
-
-## Features
-
-### Core Capabilities
-- **Idempotent bootstrap** of initial secrets for one or more environments
-- **Lockfile tracking** for secrets with rotation history and timestamps
-- **Dual-purpose providers** that can both request/rotate new secrets and store them across a variety of environments
-- **Type safety and validation** at every layer with strongly-typed Pydantic models
-- **Variable interpolation and stacking** for targeting multiple environments independently
-- **Manual secret fallbacks** via environment variables when automatic generation isn't possible
-- **Self-documenting** secrets-as-code showing when secrets were created, from where, and where they are now
-
-### Advanced Features
-- **Secret Rotation Policies** - Automated rotation based on configurable time periods (90d, 2w, etc.)
-- **Policy Enforcement** - Validate secrets against rotation, compliance, and access control policies
-- **Compliance Support** - Built-in SOC2 and ISO27001 compliance policies
-- **Drift Detection** - Detect when secrets have been modified outside of SecretZero's control
-- **Rotation Tracking** - Track rotation history, count, and last rotation timestamp in lockfile
-- **One-time Secrets** - Support for secrets that should only be generated once
-- **Entra Agent ID Blueprint Orchestration** - Declaratively manage Entra agent identity blueprints and credential posture via Microsoft Graph
-- **MCP Server** - Native Model Context Protocol server (`secretzero mcp serve`) with metadata-only tools for Cursor, Claude Desktop, and other agent hosts — see [docs/mcp-setup.md](docs/mcp-setup.md)
-- **API** - Run as an API server if you need to for some reason I cannot fathom
-
-`secretzero get` safety controls:
-- `SZ_SANDBOX=true` blocks retrieval by default
-- `SZ_ALLOW_GET_IN_SANDBOX=true` explicitly overrides the block
-- `--reveal` is required to print plaintext values
-- `SZ_AGENT_MODE=true` (or `SZ_AGENT=true`) blocks `--reveal` and other commands that would dump secret-bearing config to stdout; use `secretzero ingest preseed` for `.env` lockfile hashing
-
-## How It Works
-
-At its core SecretZero is a declarative manifest that defines your secret usage in a project and automates requesting + seeding across targets while tracking state in a lockfile.
-
-For end-to-end workflow diagrams and graph screenshots, see:
-
-- [Workflow visuals](docs/getting-started/workflows.md)
-- [Agent-guided secret sync](docs/user-guide/agent-sync.md)
-- [Sync command reference](docs/user-guide/cli/sync.md)
-
-
-## Use Cases
-
-- GitOps-first infrastructure with git-friendly lockfiles for multi-environment secret provisioning.
-- Multi-cloud secret synchronization across AWS Secrets Manager, Azure Key Vault, and HashiCorp Vault from a single source of truth.
-- Database credential bootstrapping and rotation for PostgreSQL, MySQL, MongoDB, and similar systems.
-- Certificate management for TLS certificates, SSH keypairs, and signing certificates across environments.
-- CI/CD secret provisioning for GitHub Actions, GitLab CI, Jenkins, and related pipelines.
-- Kubernetes secret seeding, including External Secrets Operator manifest generation for target secrets.
-- Development environment setup so new team members can bootstrap local `.env` files without manual credential sharing.
-- Compliance and audit workflows with lockfile history for SOC2 and ISO-style evidence.
-- Secret-zero bootstrap for greenfield deployments and disaster recovery scenarios.
-- API key lifecycle management for third-party services like Stripe, SendGrid, and Twilio.
-- Microservices secret coordination for shared signing keys, encryption keys, and other distributed credentials.
-- Environment parity testing with ephemeral environments that use production-like secrets without exposing real credentials.
-
-
-# Components
-
-These are the core components of this application.
-
-## Secrets
-
-Secrets are usually just a text or dict type. In our case we use a schema of allowed values so that we can easily map out a secret type when requesting it from the provider (kinda need to know what you are asking for right?). This is really a contract used for expected data from a provider and then expressed in targets.
-
-> **NOTE** All secrets have a source and at least 1 or more targets.
-
-## Providers
-
-Providers are similar to terraform providers and are often an authentication point granting API access to secret sources or targets.
-
-Secret sources are provider bound. If authentication fails, the user is (optionally) prompted for secrets manually as a failover. This is often necessary if there is a manual request somewhere in your bootstrap process.
-
-## Installation
-
-### Basic Installation
+## Try the agent workflow
 
 ```bash
 uv tool install -U "secretzero[all]"
-```
 
-### With Provider Support
-
-```bash
-# AWS support
-uv tool install "secretzero[aws]"
-
-# Azure support
-uv tool install "secretzero[azure]"
-
-# Entra Agent ID support
-uv tool install "secretzero[entra_agent_id]"
-
-# Vault support
-uv tool install "secretzero[vault]"
-
-# Kubernetes support
-uv tool install "secretzero[kubernetes]"
-
-# CI/CD support (GitHub, GitLab, Jenkins)
-uv tool install "secretzero[cicd]"
-
-# API server support
-uv tool install "secretzero[api]"
-
-# Everything (easiest)
-uv tool install "secretzero[all]"
-```
-
-## Installation (Development)
-
-```bash
-# Clone the repository
-git clone https://github.com/zloeber/SecretZero.git
-cd SecretZero
-
-# Create virtual environment (include pip and other tools)
-uv sync --all-extras
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install in development mode
-uv uv tool install -e ".[dev]"
-```
-
-## Quick Start
-
-### CLI Usage
-
-```bash
-# Start a one-time web interface
-secretzero web
-
-# Start a one-time web interface that targets the dev environment
-secretzero web -e dev
-
-# List supported secret types
-secretzero secret-types
-
-# Show detailed configuration for a specific type
-secretzero secret-types --type password --verbose
-
-# Create a new manifest from template
-secretzero create --template-type basic
-
-# Validate your manifest
+# 1. Validate the project manifest
 secretzero validate
 
-# Test provider connectivity
-secretzero test
+# 2. Ask the agent-safe workflow what is missing or pending
+secretzero agent sync --json
 
-# Generate and sync secrets (dry-run)
+# 3. Let a human enter missing values through a one-time localhost form
+secretzero agent sync --web
+
+# 4. Verify resulting state
+secretzero status --format json
+secretzero drift --format json
+```
+
+For MCP hosts, generate a metadata-only stdio configuration:
+
+```bash
+uv tool install -U "secretzero[mcp]"
+secretzero mcp config generate --workspace . --format cursor -o .cursor/mcp.json
+```
+
+MCP tools expose names, hashes, rotation and target state, provider identity metadata,
+and errors. They do not accept reveal parameters or return plaintext credentials.
+Agent bootstrap and human seeding remain CLI/API workflows.
+
+## Why SecretZero
+
+- **Agent-first bootstrap** — Discover pending credential requirements and receive structured
+  acquisition instructions instead of asking an agent to handle raw credentials.
+- **Secret-zero lifecycle** — Generate, seed, synchronize, verify, and rotate credentials.
+- **Declarative and auditable** — Model requirements in `Secretfile.yml`; track state and
+  provenance in a lockfile.
+- **Interoperable** — Integrate with existing providers and targets rather than becoming a
+  second source of truth.
+- **Metadata-only agent operations** — MCP responses, `status`, agent sync JSON, and drift
+  reports avoid plaintext credential values.
+- **Human control preserved** — Manual values can be collected by a temporary localhost
+  form or persistent web dashboard, outside model context.
+- **Schema-driven** — Pydantic models and JSON Schema validate configuration across CLI,
+  API, skills, and examples.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Secretfile.yml] --> B[Schema validation]
+  B --> C[Generators and providers]
+  C --> D[Authorized targets]
+  C --> E[.gitsecrets.lock metadata]
+  F[CLI / API / MCP / Web] --> C
+  D --> G[Status, drift, and rotation]
+  G --> E
+```
+
+The architecture above represents the existing CLI/API/MCP orchestration surfaces. It does
+not imply that SecretZero stores plaintext values itself or that MCP has a plaintext input
+channel.
+
+## Installation
+
+```bash
+# Full feature set
+uv tool install -U "secretzero[all]"
+
+# Minimal installation
+uv tool install -U "secretzero"
+
+# Targeted providers
+uv tool install -U "secretzero[aws]"
+uv tool install -U "secretzero[azure]"
+uv tool install -U "secretzero[vault]"
+uv tool install -U "secretzero[kubernetes]"
+uv tool install -U "secretzero[mcp]"
+```
+
+## Quick start
+
+```bash
+# Create or add a manifest entry
+secretzero create --template-type basic
+secretzero add api_key --kind random_string \
+  --target provider=local,kind=file,path=.env,format=dotenv
+
+# Validate before mutation
+secretzero validate
 secretzero sync --dry-run
+
+# Apply and verify
+secretzero sync
+secretzero status --format json
 ```
 
-### API Server
+For an existing project, prefer `secretzero detect` or `secretzero discover --dry-run`
+to inventory secret names and paths without placing plaintext values into agent context.
 
-```bash
-# Install API dependencies
-uv tool install secretzero[api]
+## Agent integration
 
-# Set API key (optional, enables authentication)
-export SECRETZERO_API_KEY=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+Use one loop across CLI, API, and MCP:
 
-# Start server
-secretzero-api
+1. Validate and inspect: `secretzero validate`, `secretzero status --format json`.
+2. Detect pending work: `secretzero agent sync --json`.
+3. For a human value, use `secretzero agent sync --web`; never paste the plaintext into chat.
+4. For ongoing operations, use MCP `sz_status`, `sz_sync`, `sz_drift_check`, and `sz_rotate`.
+5. Re-run status and drift checks after changes.
 
-# Server runs on http://localhost:8000
-# Visit http://localhost:8000/docs for interactive API documentation
-```
+Framework support:
 
-### API Usage Examples
+| Host | Recommended integration |
+|---|---|
+| Cursor | MCP config plus `AGENTS.md` / SecretZero skills |
+| Claude Code / Claude Desktop | MCP config for metadata operations; CLI/API for bootstrap |
+| Codex | Generic MCP or CLI commands plus repository instructions |
+| VS Code / GitHub Copilot | Generic MCP config or CLI |
+| Hermes / OpenClaw | Bundled adopt and agent skills |
 
-```bash
-# Health check
-curl http://localhost:8000/health
+See [Agent Onboarding](docs/agent-onboarding.md), [MCP Setup](docs/mcp-setup.md), and
+[Agent Sync](docs/user-guide/agent-sync.md).
 
-# List secrets (with authentication)
-curl -H "X-API-Key: $SECRETZERO_API_KEY" http://localhost:8000/secrets
+## Supported integrations
 
-# Sync secrets
-curl -X POST -H "X-API-Key: $SECRETZERO_API_KEY" \
-  -H "Content-Type: application/json" \
-  http://localhost:8000/sync \
-  -d '{"dry_run": true, "force": false}'
+SecretZero has provider bundles for AWS, Azure, HashiCorp Vault, GitHub, GitLab, Jenkins,
+Azure DevOps, Kubernetes, Vercel, Terraform Cloud, Infisical, Keeper, SOPS, git-crypt,
+Ansible Vault, local files, and Entra Agent ID.
 
-# Check rotation status
-curl -X POST -H "X-API-Key: $SECRETZERO_API_KEY" \
-  -H "Content-Type: application/json" \
-  http://localhost:8000/rotation/check \
-  -d '{}'
-```
+Use `secretzero catalog --format json` as the authoritative capability inventory.
 
-For more API examples, see [docs/api-getting-started.md](docs/api-getting-started.md).
+## Security model
 
-## Demo
+SecretZero separates model-visible metadata from plaintext credential handling:
 
-See local `Secretfile.*.yml` files or other [local examples](./examples/). Here we run some of the commands against the local `Secretfile.yml` manifest:
+- MCP tools are metadata-only and reject reveal parameters.
+- `SZ_AGENT_MODE=true` blocks reveal and secret-bearing output paths in CLI operation.
+- Lockfiles store fingerprints or provider revision metadata, not plaintext values.
+- `SZ_SANDBOX=true` protects selected retrieval and mutation operations; overrides are explicit.
+- Provider authentication, external provider authorization, and host-process isolation remain
+  configuration and infrastructure responsibilities.
 
-![Demo of secretzero cli](./docs/inc/demos/demo-all.gif)
-
-
-## Pretty Graphs
-
-### Secret Graph Overview
-
-![Secret graph overview](./docs/inc/sz-graph-1.png)
-
-This view shows the top-level relationship between generated/resolved secrets and their targets.
-
-### Sync State Across Targets
-
-![Sync state graph](./docs/inc/sz-graph-2.png)
-
-Edges reflect target sync state so you can quickly identify what is already synced versus pending/drifted.
-
-### Destination-Centric View
-
-![Destination-centric graph](./docs/inc/sz-graph-3.png)
+Read the complete [Security Model](docs/advanced/security/model.md). It explicitly distinguishes
+guaranteed behavior, configuration-dependent behavior, and operational recommendations.
 
 ## Documentation
 
-- **[Docs](https://docs.secret0.com)**
-- **[Extending SecretZero](./docs/extending.md)** - Guide for adding new secret types and providers
+- [Installation and quick start](docs/getting-started/index.md)
+- [Agent onboarding](docs/agent-onboarding.md)
+- [MCP setup](docs/mcp-setup.md)
+- [Secretfile reference](docs/user-guide/configuration/secretfile.md)
+- [Provider catalog](docs/user-guide/providers/index.md)
+- [Security model](docs/advanced/security/model.md)
+- [Lockfile policy](docs/user-guide/lockfile-version-control-policy.md)
 
-## Security
+## Contributing
 
-SecretZero is designed with security as a priority:
+Read [development documentation](docs/contributing/index.md), use the repository's existing
+`Taskfile.yml` workflows, and run the fast validation gate before handoff:
 
-- ✅ No plaintext secrets in lock files (only metadata hashes)
-- ✅ Schema-driven validation at every layer
-- ✅ Type-safe implementations with Pydantic
-- ✅ Idempotent operations to prevent accidental overwrites
-- ✅ Audit trail through lock file tracking
+```bash
+./scripts/agent.pre-commit.sh --mode fast --quiet
+```
 
-# License
+## License
 
-[Apache](./LICENSE)
-
-# FAQs
-
-## Relationship to External Secrets Operator
-
-SecretZero is designed to complement, not replace, the External Secrets Operator. 
-
-SecretZero manages secret creation, bootstrap, lifecycle, and auditability upstream, while External Secrets handles runtime projection into Kubernetes.
-
-## Relationship to <Vault|Infiscal|Others>
-
-A secrets management solution like Infisical is a strong control plane for secret storage and policy. SecretZero compliments this and other secrets solutions by adding deterministic orchestration and cross-provider lifecycle modeling. SecretZero maps out the secrets from inception to usage and beyond regardless of the backend secrets platforms in place.
+Apache-2.0. See [LICENSE](LICENSE).
