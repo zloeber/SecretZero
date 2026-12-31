@@ -35,7 +35,7 @@ The HashiCorp Vault provider (`src/secretzero/providers/vault.py`) authenticates
 - `test_connection` must call `sys.read_seal_status()`, not `sys.read_health_status()`. hvac returns a dict only for HTTP 200 JSON. Health answers 429/472/473 on HA standby, DR secondary, and performance standby, so those nodes arrive as a `Response` and `.get` raises. Seal status is HTTP 200 on every node role. A sealed cluster (`sealed: true`) is not reachable.
 - `VaultAuth.get_client()` should authenticate lazily; targets call `get_client()` after sync auth but CLI/token-info paths may not.
 - Do not log or interpolate plaintext tokens into agent context; keep `${VAULT_TOKEN}` placeholders in docs.
-- Optional target `config.field` (issue #70): merge one key into the KV map. KV v2 uses read + CAS (`cas=<version>`; `cas=0` on create). Prefer CAS over `kv.v2.patch` so policies only need read+create/update. Without `field`, behavior stays whole-path replace with `{"value": ...}`. Lockfile ids use `path#field` when set. KV v1 field writes are last-writer-wins RMW (no CAS).
+- Optional target `config.field` (issue #70): merge one key into the KV map. KV v2 uses read + CAS (`cas=<version>`; `cas=0` on create). Prefer CAS over `kv.v2.patch` so policies only need read+create/update. Without `field`, behavior stays whole-path replace with `{"value": ...}`, except JSON object strings decode into KV fields. Optional `value_field` extracts a nested leaf. Lockfile ids use `path#field` when set. KV v1 field writes are last-writer-wins RMW (no CAS).
 
 ## Verify
 - [ ] `tests/test_vault_provider.py` covers env auth, ambient, nested config, provider_read kwargs, KV v1, cubbyhole/generic, HA standby seal status, and a sealed node

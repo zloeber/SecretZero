@@ -540,9 +540,9 @@ targets:
   - provider: vault
     kind: vault_kv
     config:
-      path: secret/data/app/db       # KV path (v2 API)
-      key: password                  # Key within secret
-      mount: secret                  # Mount point (default: secret)
+      path: app/db                   # KV path (v2 API)
+      field: password                # Optional key within the secret
+      mount_point: secret            # Mount point (default: secret)
       metadata:                      # Optional metadata
         max_versions: 10
         cas_required: false

@@ -213,6 +213,7 @@ targets:
       mount_point: string   # KV mount point (optional, default: "secret")
       version: integer      # KV version: 1 or 2 (optional, default: 2)
       field: string         # Optional key within the path (merge + CAS on v2)
+      value_field: string   # Optional retrieve/store dot path when field is unset
 ```
 
 ### Configuration Options
@@ -223,6 +224,7 @@ targets:
 | `mount_point` | string | No | `"secret"` | KV mount point path |
 | `version` | integer | No | `2` | KV engine version: `1` or `2` |
 | `field` | string | No | — | Own a single key inside the path. Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. With `field`, SecretZero read-merges that key. On KV v2 the write uses check-and-set (CAS) so concurrent writers fail instead of silently clobbering siblings. KV v1 has no CAS (last-writer-wins RMW). Lockfile target ids become `vault/kv/<path>#<field>`. |
+| `value_field` | string | No | — | Dot path into a dict/JSON payload. Used on retrieve when `field` is unset, and on store to write the extracted leaf. SyncEngine already JSON-encodes dict sources; Vault decodes those strings back into KV fields when `field` is unset. |
 
 ### Path Structure
 

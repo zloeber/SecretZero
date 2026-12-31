@@ -421,9 +421,10 @@ targets:
       mount_point: kv         # Mount (default: secret)
       version: 2              # 1 or 2 (default: 2)
       field: chain            # Optional: own one key (merge + CAS on v2)
+      value_field: creds.token  # Optional: extract a nested leaf
 ```
 
-Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. With `field`, SecretZero merges that key; KV v2 uses check-and-set. See `examples/vault-kv-fields.yml` and [Vault targets](user-guide/targets/vault.md).
+Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. JSON object strings from SyncEngine are decoded back into KV fields. With `field`, SecretZero merges that key; KV v2 uses check-and-set. `value_field` selects a nested leaf on retrieve/store when needed. See `examples/vault-kv-fields.yml` and [Vault targets](user-guide/targets/vault.md).
 
 ## Generator Configuration
 

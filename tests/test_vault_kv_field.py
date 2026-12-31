@@ -113,6 +113,20 @@ class TestVaultKVFieldStore:
             mount_point="kv",
         )
 
+    def test_without_field_json_string_decodes_to_fields(self) -> None:
+        target = _target(field=None)
+        client = MagicMock()
+        payload = {"user": "app", "password": "x"}
+
+        with patch.object(VaultKVTarget, "_client", return_value=client):
+            assert target.store("CREDS", '{"password": "x", "user": "app"}') is True
+
+        client.secrets.kv.v2.create_or_update_secret.assert_called_once_with(
+            path="app/tls/example",
+            secret=payload,
+            mount_point="kv",
+        )
+
     def test_two_fields_merge_sequentially(self) -> None:
         """Simulate TLS_CHAIN then TLS_KEY writing the same path."""
         client = MagicMock()

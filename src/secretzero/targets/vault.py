@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from secretzero.targets.base import BaseTarget
@@ -12,6 +13,32 @@ def _as_kv_leaf(secret_value: Any) -> str:
     if isinstance(secret_value, str):
         return secret_value
     return str(secret_value)
+
+
+def _parse_payload(secret_value: Any) -> Any:
+    """Decode JSON object/array strings that SyncEngine emits for structured values."""
+    if isinstance(secret_value, str):
+        stripped = secret_value.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                return json.loads(secret_value)
+            except json.JSONDecodeError:
+                return secret_value
+        return secret_value
+    return secret_value
+
+
+def _extract_dot_path(payload: Any, field_path: str | None) -> Any:
+    """Extract a nested field from a dict payload by dot path."""
+    if not field_path:
+        return payload
+    current = payload
+    for segment in field_path.split("."):
+        key = segment.strip()
+        if not key or not isinstance(current, dict) or key not in current:
+            return None
+        current = current[key]
+    return current
 
 
 class VaultKVTarget(BaseTarget):
@@ -38,6 +65,7 @@ class VaultKVTarget(BaseTarget):
                 - mount_point: KV mount point (default: "secret")
                 - version: KV version (1 or 2, default: 2)
                 - field: Optional key within the path to own (merge + CAS on v2)
+                - value_field: Optional dot path used on retrieve when ``field`` is unset
         """
         super().__init__(provider=provider, config=config)
 
@@ -60,6 +88,12 @@ class VaultKVTarget(BaseTarget):
         field_raw = self.config.get("field")
         field = field_raw.strip() if isinstance(field_raw, str) and field_raw.strip() else None
         return path, mount_point, version, field
+
+    def _value_field(self) -> str | None:
+        raw = self.config.get("value_field")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        return None
 
     def store(self, secret_name: str, secret_value: Any) -> bool:
         """Store secret in Vault KV.
@@ -85,13 +119,18 @@ class VaultKVTarget(BaseTarget):
         if not settings:
             return False
         path, mount_point, version, field = settings
+        payload = _parse_payload(secret_value)
+        value_field = self._value_field()
 
         try:
             if field is None:
-                if isinstance(secret_value, dict):
-                    secret_data = secret_value
+                if value_field and isinstance(payload, dict):
+                    extracted = _extract_dot_path(payload, value_field)
+                    secret_data = {"value": _as_kv_leaf(extracted if extracted is not None else "")}
+                elif isinstance(payload, dict):
+                    secret_data = payload
                 else:
-                    secret_data = {"value": str(secret_value)}
+                    secret_data = {"value": str(payload)}
                 if version == 2:
                     client.secrets.kv.v2.create_or_update_secret(
                         path=path, secret=secret_data, mount_point=mount_point
@@ -102,7 +141,15 @@ class VaultKVTarget(BaseTarget):
                     )
                 return True
 
-            leaf = _as_kv_leaf(secret_value)
+            if isinstance(payload, dict) and field in payload:
+                leaf = _as_kv_leaf(payload[field])
+            elif value_field and isinstance(payload, dict):
+                extracted = _extract_dot_path(payload, value_field)
+                leaf = _as_kv_leaf(extracted if extracted is not None else "")
+            else:
+                leaf = _as_kv_leaf(
+                    payload if not isinstance(payload, (dict, list)) else secret_value
+                )
             if version == 2:
                 try:
                     response = client.secrets.kv.v2.read_secret_version(
@@ -158,7 +205,8 @@ class VaultKVTarget(BaseTarget):
 
         Returns:
             Secret value or None if not found. When ``field`` is set, returns that
-            key only so status/drift compare against the written leaf.
+            key only so status/drift compare against the written leaf. When
+            ``value_field`` is set and ``field`` is unset, returns that dot path.
         """
         try:
             import hvac  # noqa: F401
@@ -186,9 +234,12 @@ class VaultKVTarget(BaseTarget):
 
             if not isinstance(data, dict):
                 return None
-            if field is None:
-                return data
-            return data.get(field)
+            if field is not None:
+                return data.get(field)
+            value_field = self._value_field()
+            if value_field:
+                return _extract_dot_path(data, value_field)
+            return data
         except Exception:
             return None
 
