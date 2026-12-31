@@ -9,6 +9,13 @@ from typing import Any
 import yaml
 
 from secretzero.bundles import get_bundle_registry
+from secretzero.fingerprint import (
+    FingerprintError,
+    FingerprintPolicy,
+    expose_fingerprint,
+    load_hmac_key,
+    resolve_fingerprint,
+)
 from secretzero.generators.base import BaseGenerator
 from secretzero.local_secrets import (
     is_local_secret,
@@ -83,6 +90,8 @@ class SyncEngine:
         self._bundle_registry = get_bundle_registry()
         self._providers: dict[str, Any] = {}
         self._template_targets: dict[str, Any] = {}  # Track template targets and their secrets
+        self.lockfile.bind_secretfile(secretfile)
+        self.local_lockfile.bind_secretfile(secretfile)
         self._initialize_providers()
 
     def _lockfile_for(self, secret: Secret) -> Lockfile:
@@ -178,8 +187,10 @@ class SyncEngine:
         kind = target_config.kind
         config = target_config.config or {}
 
+        kind_str = kind.value if hasattr(kind, "value") else str(kind)
+
         # For file targets, use path as the identifier
-        if kind == "file":
+        if kind_str == "file":
             identifier = config.get("path", "")
         else:
             identifier = ""
@@ -189,7 +200,14 @@ class SyncEngine:
                     identifier = value.strip()
                     break
 
-        return f"{provider}/{kind}/{identifier}"
+        # Vault KV optional field: distinguish lanes that share a path but own
+        # different keys (issue #70). Format: path#field.
+        if kind_str in {"kv", "vault_kv"} and identifier:
+            field = config.get("field")
+            if isinstance(field, str) and field.strip():
+                identifier = f"{identifier}#{field.strip()}"
+
+        return f"{provider}/{kind_str}/{identifier}"
 
     @staticmethod
     def _target_id_aliases(target_config: Any, siblings: list[Any] | None = None) -> list[str]:
@@ -1078,6 +1096,15 @@ class SyncEngine:
 
         secret_lockfile = self._lockfile_for(secret)
 
+        resolved_fp = resolve_fingerprint(self.secretfile, secret)
+        if resolved_fp.policy == FingerprintPolicy.KEYED:
+            try:
+                load_hmac_key(required=True)
+            except FingerprintError as exc:
+                result["errors"].append(f"{secret.name}: {exc}")
+                result["skipped"] = True
+                return result
+
         # Check if this is a template-based secret
         if secret.kind.startswith("templates."):
             template_name = secret.kind.replace("templates.", "")
@@ -1237,13 +1264,20 @@ class SyncEngine:
                     target_id = target_result.get("target_id") or self._build_target_id(
                         target_config
                     )
-                    secret_lockfile.add_secret(
-                        secret.name,
-                        secret_value,
-                        target_id=target_id,
-                        is_rotation=force_rotation,
-                        definition_hash=def_hash,
-                    )
+                    try:
+                        secret_lockfile.add_secret(
+                            secret.name,
+                            secret_value,
+                            target_id=target_id,
+                            is_rotation=force_rotation,
+                            definition_hash=def_hash,
+                        )
+                    except FingerprintError as exc:
+                        result["errors"].append(f"{secret.name}: {exc}")
+                        result["skipped"] = True
+                        return result
+                    revision = self._retrieve_revision_from_target(secret.name, target_config)
+                    secret_lockfile.record_provider_revision(secret.name, target_id, revision)
                     secret_lockfile.record_target_update(
                         secret.name,
                         target_id,
@@ -1252,13 +1286,18 @@ class SyncEngine:
 
             # If secret has no targets, still persist its hash in lockfile.
             if len(targets_to_sync) == 0 and secret_value is not None:
-                secret_lockfile.add_secret(
-                    secret.name,
-                    secret_value,
-                    target_id=None,
-                    is_rotation=force_rotation,
-                    definition_hash=def_hash,
-                )
+                try:
+                    secret_lockfile.add_secret(
+                        secret.name,
+                        secret_value,
+                        target_id=None,
+                        is_rotation=force_rotation,
+                        definition_hash=def_hash,
+                    )
+                except FingerprintError as exc:
+                    result["errors"].append(f"{secret.name}: {exc}")
+                    result["skipped"] = True
+                    return result
                 result["stored"] = True
             elif any_target_stored:
                 # Mark as stored if at least one target succeeded
@@ -1419,8 +1458,17 @@ class SyncEngine:
                         target_id = target_result.get("target_id") or self._build_target_id(
                             target_config
                         )
-                        secret_lockfile.add_secret(
-                            field_secret_name, field_value, target_id=target_id
+                        try:
+                            secret_lockfile.add_secret(
+                                field_secret_name, field_value, target_id=target_id
+                            )
+                        except FingerprintError as exc:
+                            field_result["errors"].append(f"{field_secret_name}: {exc}")
+                            all_targets_ok = False
+                            continue
+                        revision = self._retrieve_revision_from_target(field_name, target_config)
+                        secret_lockfile.record_provider_revision(
+                            field_secret_name, target_id, revision
                         )
                         secret_lockfile.record_target_update(
                             field_secret_name,
@@ -1629,6 +1677,35 @@ class SyncEngine:
 
             return target.retrieve(secret_name)
 
+        except Exception:
+            return None
+
+    def _retrieve_revision_from_target(
+        self, secret_name: str, target_config: Any
+    ) -> dict[str, Any] | None:
+        """Return non-secret provider revision metadata when the target supports it."""
+        try:
+            kind_str = str(target_config.kind)
+            provider = None
+            if target_config.provider != "local":
+                provider = self._get_provider(target_config.provider)
+                if provider is None:
+                    return None
+                if not provider.is_authenticated():
+                    if not provider.authenticate():
+                        return None
+            target_class = self._bundle_registry.get_target_class(kind_str)
+            if target_class is None:
+                return None
+            if target_config.provider == "local":
+                target = target_class(target_config.config)
+            else:
+                target = target_class(provider, target_config.config)
+            retrieve_revision = getattr(target, "retrieve_revision", None)
+            if not callable(retrieve_revision):
+                return None
+            revision = retrieve_revision(secret_name)
+            return revision if isinstance(revision, dict) else None
         except Exception:
             return None
 
@@ -1844,6 +1921,17 @@ class SyncEngine:
         if lock_entry:
             info["created_at"] = lock_entry.created_at
             info["updated_at"] = lock_entry.updated_at
-            info["hash"] = lock_entry.hash
+            resolved = resolve_fingerprint(self.secretfile, secret)
+            exposed = expose_fingerprint(resolved.policy, lock_entry.hash)
+            if exposed is not None:
+                info["hash"] = exposed
+            from secretzero.lockfile_state import verification_for_entry
+
+            info["fingerprint_policy"] = resolved.policy.value
+            info["verification"] = verification_for_entry(
+                lock_entry, configured_policy=resolved.policy
+            )
+            if lock_entry.verification_method:
+                info["verification_method"] = lock_entry.verification_method
 
         return info

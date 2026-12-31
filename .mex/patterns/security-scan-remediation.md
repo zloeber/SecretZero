@@ -11,7 +11,7 @@ edges:
     condition: "When scan failures may be caused by environment/bootstrap drift"
   - target: "patterns/add-cli-command.md"
     condition: "When security findings come from CLI behavior changes"
-last_updated: 2026-06-05
+last_updated: 2026-12-31
 ---
 
 # Security Scan Remediation
@@ -33,6 +33,7 @@ last_updated: 2026-06-05
 - If the pre-commit script shells out to raw audit commands instead of `task security:scan`, the two gates can drift again later.
 - Parallel security + validations in `scripts/agent.pre-commit.sh` must capture both `wait` exit statuses explicitly. A bare sequential `wait` can miss a failed `security:scan` when validations exit 0 last.
 - `tool.uv.override-dependencies` replaces package constraints. Preserve intentional upper bounds in overrides or they will be cleared and major upgrades can land unintentionally. For dual-major optional extras (for example `mcp` 1.x FastMCP / 2.x MCPServer), keep override floors aligned with the extra (`mcp>=1.27`) rather than forcing a single major that conflicts with host dependency graphs.
+- If `pip-audit` flags a transitive extra dependency with no patched release, unpublish that extra rather than ignoring the finding. Leave the provider code in place and restore the extra after the fix ships. `--all-extras` must not install the paused SDK.
 
 ## Verify
 - `task security:scan` exits 0.

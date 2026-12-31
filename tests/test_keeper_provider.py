@@ -167,6 +167,7 @@ def test_rotate_secret_delegates_to_store(provider: KeeperProvider) -> None:
 
 
 def test_generate_password_uses_commander_generator(provider: KeeperProvider) -> None:
+    pytest.importorskip("keepercommander")
     with patch(
         "keepercommander.commands.record_edit.RecordEditMixin.generate_password",
         return_value="GeneratedPass123!",
@@ -185,6 +186,7 @@ def test_ambiguous_title_lists_record_uids(
         second.record_uid: {"version": 2},
     }
 
+    pytest.importorskip("keepercommander")
     with (
         patch.object(provider, "_ensure_synced"),
         patch("keepercommander.commands.base.RecordMixin.resolve_single_record", return_value=None),

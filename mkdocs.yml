@@ -203,6 +203,7 @@ nav:
       - MCP Server Setup: mcp-setup.md
       - Local-only secrets: user-guide/local-secrets.md
       - Lockfile Version Control Policy: user-guide/lockfile-version-control-policy.md
+      - Fingerprint Policies: user-guide/fingerprint-policies.md
       - Provider Bundles:
           - user-guide/bundles/index.md
           - Bundle Cookbook: user-guide/bundles/cookbook.md

@@ -284,6 +284,43 @@ class SecretsManagerTarget(BaseTarget):
         except ClientError:
             return None
 
+    def retrieve_revision(self, secret_name: str) -> dict[str, Any] | None:
+        """Return the AWSCURRENT VersionId without treating it as a value fingerprint."""
+        _ = secret_name
+        try:
+            from botocore.exceptions import ClientError
+        except ImportError:
+            return None
+
+        from secretzero.providers.aws import AWSAuth
+
+        if not isinstance(self.provider.auth, AWSAuth):
+            return None
+
+        sm = self.provider.auth.get_client("secretsmanager")
+        secret_id = self.config.get("name")
+        if not secret_id:
+            return None
+        try:
+            described = sm.describe_secret(SecretId=secret_id)
+        except ClientError:
+            return None
+        versions = described.get("VersionIdsToStages") or {}
+        current = None
+        if isinstance(versions, dict):
+            for version_id, stages in versions.items():
+                if isinstance(stages, list) and "AWSCURRENT" in stages:
+                    current = str(version_id)
+                    break
+        if not current:
+            return None
+        return {
+            "provider": "aws",
+            "kind": "secrets_manager",
+            "version_id": current,
+            "immutable_version": True,
+        }
+
     def delete(self, secret_name: str) -> bool:
         """Delete secret from AWS Secrets Manager.
 

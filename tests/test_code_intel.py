@@ -1,4 +1,4 @@
-"""Tests for GitNexus / MetaGit sidecar helpers."""
+"""Tests for codebase-memory-mcp / MetaGit sidecar helpers."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from secretzero.cli import _should_emit_gitnexus_sidecar, main
-from secretzero.gitnexus_intel import (
+from secretzero.cli import _should_emit_code_intel_sidecar, main
+from secretzero.code_intel import (
     build_secrets_overlay,
-    emit_gitnexus_sidecars,
+    emit_code_intel_sidecars,
     load_discovery_bindings,
     merge_metagit_registry,
     secret_density_score,
@@ -34,8 +34,8 @@ def test_build_secrets_overlay_includes_process_tags_and_uri(tmp_path: Path) -> 
             "containing_symbol": "Handler.send",
         }
     }
-    (tmp_path / ".gitnexus").mkdir(parents=True)
-    (tmp_path / ".gitnexus" / "discovery_bindings.json").write_text(
+    (tmp_path / ".secretzero").mkdir(parents=True)
+    (tmp_path / ".secretzero" / "discovery_bindings.json").write_text(
         json.dumps({"schema_version": "1", "bindings": bindings}),
         encoding="utf-8",
     )
@@ -51,6 +51,7 @@ def test_build_secrets_overlay_includes_process_tags_and_uri(tmp_path: Path) -> 
         repo_root=tmp_path,
     )
     api = overlay["secrets"]["api_key"]
+    assert overlay["schema_profile"] == "secretzero.secret_overlay.v1"
     assert api["process_tags"] == ["auth_flow"]
     assert "sym_123" in api["symbol_ids"]
     assert "pkg.module.Handler.auth_header" in api["fqns"]
@@ -58,13 +59,23 @@ def test_build_secrets_overlay_includes_process_tags_and_uri(tmp_path: Path) -> 
     assert api["source_refs"][0]["file"] == "pkg/handler.py"
 
 
-def test_write_secrets_overlay_creates_dot_gitnexus(tmp_path: Path) -> None:
+def test_load_discovery_bindings_falls_back_to_legacy_gitnexus_file(tmp_path: Path) -> None:
+    (tmp_path / ".gitnexus").mkdir()
+    (tmp_path / ".gitnexus" / "discovery_bindings.json").write_text(
+        json.dumps({"schema_version": "1", "bindings": {"api_key": {"symbol_id": "legacy"}}}),
+        encoding="utf-8",
+    )
+    loaded = load_discovery_bindings(tmp_path)
+    assert loaded["api_key"]["symbol_id"] == "legacy"
+
+
+def test_write_secrets_overlay_creates_dot_secretzero(tmp_path: Path) -> None:
     sf_path = tmp_path / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
     overlay = {"schema_version": "1", "secrets": {}}
     out = write_secrets_overlay(sf_path, overlay)
     assert out.is_file()
-    assert out.parent.name == ".gitnexus"
+    assert out.parent.name == ".secretzero"
 
 
 def test_load_discovery_bindings_missing(tmp_path: Path) -> None:
@@ -96,83 +107,95 @@ def test_secret_density_score_positive(tmp_path: Path) -> None:
 
 
 def test_emit_respects_disable_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    os.environ["SZ_NO_GITNEXUS_OVERLAY"] = "1"
-    try:
-        sf_path = tmp_path / "Secretfile.yml"
-        sf_path.write_text("secrets: []\n", encoding="utf-8")
-        res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
-        assert res.get("skipped") is True
-        assert not (tmp_path / ".gitnexus").exists()
-    finally:
-        os.environ.pop("SZ_NO_GITNEXUS_OVERLAY", None)
-
-
-def test_emit_does_not_create_gitnexus_without_workspace(tmp_path: Path) -> None:
-    """Sync-style emission must not invent a .gitnexus directory."""
+    monkeypatch.setenv("SZ_NO_SECRETS_OVERLAY", "1")
     sf_path = tmp_path / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
-    res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
     assert res.get("skipped") is True
-    assert res.get("reason") == "no_gitnexus_workspace"
+    assert not (tmp_path / ".secretzero").exists()
     assert not (tmp_path / ".gitnexus").exists()
 
 
-def test_emit_writes_into_existing_gitnexus_dir(tmp_path: Path) -> None:
+def test_emit_does_not_create_sidecar_without_workspace(tmp_path: Path) -> None:
+    """Sync-style emission must not invent a .secretzero directory."""
     sf_path = tmp_path / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
-    (tmp_path / ".gitnexus").mkdir()
-    (tmp_path / ".gitnexus" / "meta.json").write_text("{}\n", encoding="utf-8")
-    res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    assert res.get("skipped") is True
+    assert res.get("reason") == "no_secretzero_sidecar"
+    assert not (tmp_path / ".secretzero").exists()
+    assert not (tmp_path / ".gitnexus").exists()
+
+
+def test_emit_writes_into_existing_secretzero_dir(tmp_path: Path) -> None:
+    sf_path = tmp_path / "Secretfile.yml"
+    sf_path.write_text("secrets: []\n", encoding="utf-8")
+    (tmp_path / ".secretzero").mkdir()
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
     assert res.get("skipped") is False
-    overlay = tmp_path / ".gitnexus" / "secrets_overlay.json"
+    overlay = tmp_path / ".secretzero" / "secrets_overlay.json"
     assert overlay.is_file()
     assert Path(res["secrets_overlay"]) == overlay
+    assert not (tmp_path / ".gitnexus").exists()
 
 
-def test_emit_uses_repo_root_index_not_a_nested_dir(tmp_path: Path) -> None:
-    """An existing GitNexus index at the git root is the overlay destination."""
+def test_emit_uses_repo_root_sidecar_not_a_nested_dir(tmp_path: Path) -> None:
+    """An existing sidecar at the git root is the overlay destination."""
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
-    index = tmp_path / ".gitnexus"
-    index.mkdir()
-    (index / "meta.json").write_text("{}\n", encoding="utf-8")
+    sidecar = tmp_path / ".secretzero"
+    sidecar.mkdir()
     app = tmp_path / "app"
     app.mkdir()
     sf_path = app / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
 
-    res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
     assert res.get("skipped") is False
-    assert (index / "secrets_overlay.json").is_file()
-    assert not (app / ".gitnexus").exists()
+    assert (sidecar / "secrets_overlay.json").is_file()
+    assert not (app / ".secretzero").exists()
+    assert not (tmp_path / ".gitnexus").exists()
 
 
 def test_emit_force_env_creates_overlay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SZ_SECRETS_OVERLAY", "1")
+    sf_path = tmp_path / "Secretfile.yml"
+    sf_path.write_text("secrets: []\n", encoding="utf-8")
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    assert res.get("skipped") is False
+    assert (tmp_path / ".secretzero" / "secrets_overlay.json").is_file()
+    assert not (tmp_path / ".gitnexus").exists()
+
+
+def test_legacy_force_env_still_creates_overlay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv("SZ_GITNEXUS_OVERLAY", "1")
     sf_path = tmp_path / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
-    res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
     assert res.get("skipped") is False
-    assert (tmp_path / ".gitnexus" / "secrets_overlay.json").is_file()
+    assert (tmp_path / ".secretzero" / "secrets_overlay.json").is_file()
+    assert not (tmp_path / ".gitnexus").exists()
 
 
 def test_disable_env_wins_over_existing_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("SZ_NO_GITNEXUS_OVERLAY", "1")
-    monkeypatch.setenv("SZ_GITNEXUS_OVERLAY", "1")
-    (tmp_path / ".gitnexus").mkdir()
+    monkeypatch.setenv("SZ_NO_SECRETS_OVERLAY", "1")
+    monkeypatch.setenv("SZ_SECRETS_OVERLAY", "1")
+    (tmp_path / ".secretzero").mkdir()
     sf_path = tmp_path / "Secretfile.yml"
     sf_path.write_text("secrets: []\n", encoding="utf-8")
-    res = emit_gitnexus_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
+    res = emit_code_intel_sidecars(secretfile_path=sf_path, secretfile=Secretfile())
     assert res.get("skipped") is True
-    assert res.get("reason") == "SZ_NO_GITNEXUS_OVERLAY"
-    assert not (tmp_path / ".gitnexus" / "secrets_overlay.json").exists()
+    assert res.get("reason") == "SZ_NO_SECRETS_OVERLAY"
+    assert not (tmp_path / ".secretzero" / "secrets_overlay.json").exists()
 
 
 def test_should_emit_sidecar_ignores_unchanged_secretfile() -> None:
     """secretfile_changed is always a bool; False must not force an overlay write."""
     assert (
-        _should_emit_gitnexus_sidecar(
+        _should_emit_code_intel_sidecar(
             False,
             {"secrets_stored": 0, "secretfile_changed": False},
             [],
@@ -180,7 +203,7 @@ def test_should_emit_sidecar_ignores_unchanged_secretfile() -> None:
         is False
     )
     assert (
-        _should_emit_gitnexus_sidecar(
+        _should_emit_code_intel_sidecar(
             False,
             {"secrets_stored": 0, "secretfile_changed": True},
             [],
@@ -188,7 +211,7 @@ def test_should_emit_sidecar_ignores_unchanged_secretfile() -> None:
         is True
     )
     assert (
-        _should_emit_gitnexus_sidecar(
+        _should_emit_code_intel_sidecar(
             False,
             {"secrets_stored": 1, "secretfile_changed": False},
             [],
@@ -196,7 +219,7 @@ def test_should_emit_sidecar_ignores_unchanged_secretfile() -> None:
         is True
     )
     assert (
-        _should_emit_gitnexus_sidecar(
+        _should_emit_code_intel_sidecar(
             True,
             {"secrets_stored": 1, "secretfile_changed": True},
             [],
@@ -233,18 +256,20 @@ templates: {{}}
     return secretfile
 
 
-def test_sync_does_not_create_gitnexus_overlay(tmp_path: Path) -> None:
+def test_sync_does_not_create_code_intel_sidecar(tmp_path: Path) -> None:
     secretfile = _local_sync_secretfile(tmp_path)
     result = CliRunner().invoke(
         main,
         ["sync", "--file", str(secretfile), "--lockfile", str(tmp_path / ".lock")],
     )
     assert result.exit_code == 0, result.output
+    assert not (tmp_path / ".secretzero").exists()
     assert not (tmp_path / ".gitnexus").exists()
-    assert "GitNexus overlay" not in result.output
+    assert "Secrets overlay" not in result.output
+    assert "GitNexus" not in result.output
 
 
-def test_import_does_not_create_gitnexus_overlay(tmp_path: Path) -> None:
+def test_import_does_not_create_code_intel_sidecar(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text("APP_TOKEN=seeded-token-value\n", encoding="utf-8")
     secretfile = tmp_path / "Secretfile.yml"
@@ -272,10 +297,11 @@ secrets:
         ["import", "-f", str(secretfile), "-l", str(tmp_path / ".gitsecrets.lock")],
     )
     assert result.exit_code == 0, result.output
+    assert not (tmp_path / ".secretzero").exists()
     assert not (tmp_path / ".gitnexus").exists()
 
 
-def test_get_does_not_create_gitnexus_overlay(
+def test_get_does_not_create_code_intel_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secretfile = tmp_path / "Secretfile.yml"
@@ -317,4 +343,16 @@ secrets: []
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert "gitnexus" not in payload
+    assert "secrets_overlay" not in payload
+    assert not (tmp_path / ".secretzero").exists()
     assert not (tmp_path / ".gitnexus").exists()
+
+
+def test_cbm_blast_radius_missing_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _missing(*_args, **_kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr("secretzero.code_intel.subprocess.run", _missing)
+    result = CliRunner().invoke(main, ["cbm", "blast-radius", "--symbol", "SyncEngine.sync"])
+    assert result.exit_code != 0
+    assert "codebase-memory-mcp" in result.output

@@ -76,7 +76,7 @@ For the operations it exposes, MCP calls the **same core engines** as CLI/API (`
 | MCP tool | CLI | API | Notes |
 |----------|-----|-----|-------|
 | `sz_sync` | `secretzero sync --format json` | `POST /sync` | Non-interactive (`prompt_on_empty=False`); supports `dry_run`, `secrets`, `environment`, `var_files`, `refresh` |
-| `sz_status` | `secretzero status --format json` | `GET /secrets`, `GET /secrets/{name}/status` | Includes lockfile hashes, per-target sync state, provider identity, sync readiness |
+| `sz_status` | `secretzero status --format json` | `GET /secrets`, `GET /secrets/{name}/status` | Includes fingerprint policy, verification state, optional fingerprints, per-target sync state, provider identity, sync readiness. Policy `none` omits fingerprints. |
 | `sz_rotate` | `secretzero rotate --format json` | `POST /rotation/check`, `POST /rotation/execute` | Supports `force`, `dry_run`, per-secret filter |
 | `sz_drift_check` | `secretzero drift --format json` | `POST /drift/check` | Requires existing lockfile |
 | `sz_discover` | `secretzero discover --format json` | — | Defaults from `config.mcp`; never returns candidate values |

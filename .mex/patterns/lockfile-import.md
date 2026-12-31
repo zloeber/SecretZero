@@ -22,8 +22,8 @@ last_updated: 2026-08-28
 `secretzero import` (`run_lockfile_import`) reads values from configured targets and updates `.gitsecrets.lock` hashes. It does not write targets. Compact `secretzero status` does not re-read target files; it uses `sync_state_for_secret_target()`.
 
 ## Steps
-1. Retrieve values from targets and hash them (`Lockfile._hash_value`).
-2. Treat a secret as current only when **secret-level hash and each matched per-target hash** equal the retrieved value.
+1. Retrieve values from targets and fingerprint them with the active policy (`Lockfile.fingerprint_secret_value`). Policy `none` compares retrieved values in memory and does not persist a digest.
+2. Treat a secret as current only when **secret-level fingerprint and each matched per-target fingerprint** equal the retrieved value. For policy `none`, current means the targets are already tracked; verification remains `unknown`.
 3. On that current path, still refresh `definition_hash` (same as sync skip) and append target provenance.
 4. Provenance actor must merge sync identity with `operation: lockfile_import` and `source: target`.
 5. After a full (unscoped) import that imported/updated/unchanged any secret, call `track_secretfile(..., sync_identity=...)`.

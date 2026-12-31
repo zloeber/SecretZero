@@ -28,6 +28,8 @@ The Secretfile is a YAML file that defines all aspects of your secret management
 # yaml-language-server: $schema=https://github.com/zloeber/SecretZero/raw/refs/heads/main/Secretfile.schema.json
 version: '1.0'              # Required: Schema version
 variables: {}               # Optional: Variables for interpolation
+defaults: {}                # Optional: Secretfile-wide defaults, including fingerprint
+fingerprint: {}             # Optional: Global fingerprint policy
 environments: {}            # Optional: Named environment lanes
 target_profiles: {}         # Optional: Reusable target defaults by lane
 metadata: {}                # Optional: Project metadata

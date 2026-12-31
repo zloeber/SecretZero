@@ -17,7 +17,7 @@ It complements the hand-written workflow pages under `user-guide/providers/*`.
 | `gitlab` | `1.0.0` | `gitlab` | `secretzero.providers.gitlab:GitLabProvider` | `gitlab_group_variable`, `gitlab_service_account_member`, `gitlab_variable` | `token` | `gitlab` (`secretzero[gitlab]`) |
 | `infisical` | `1.0.0` | `infisical` | `secretzero.providers.infisical:InfisicalProvider` | None | None declared | None |
 | `jenkins` | `1.0.0` | `jenkins` | `secretzero.providers.jenkins:JenkinsProvider` | `jenkins_credential` | `token` | `jenkins` (`secretzero[jenkins]`) |
-| `keeper` | `1.1.0` | `keeper` | `secretzero.providers.keeper:KeeperProvider` | `keeper_record` | `default`, `token` | `keepercommander` (`secretzero[keeper]`) |
+| `keeper` | `1.1.0` | `keeper` | `secretzero.providers.keeper:KeeperProvider` | `keeper_record` | `default`, `token` | `keepercommander` (`secretzero[keeper] temporarily unpublished pending patched Pillow`) |
 | `kubernetes` | `1.0.0` | `kubernetes` | `secretzero.providers.kubernetes:KubernetesProvider` | `external_secret`, `kubernetes_secret` | `ambient`, `kubeconfig` | `kubernetes` (`secretzero[kubernetes]`) |
 | `sops` | `1.0.0` | `sops` | `secretzero.providers.sops:SopsProvider` | `sops_file` | `ambient` | None |
 | `terraform_cloud` | `1.0.0` | `terraform_cloud` | `secretzero.providers.terraform_cloud:TerraformCloudProvider` | `tfc_varset_variable`, `tfc_workspace_variable` | `token` | `requests` (`secretzero[terraform-cloud]`) |

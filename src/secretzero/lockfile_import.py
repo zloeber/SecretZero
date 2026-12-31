@@ -5,6 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from secretzero.fingerprint import (
+    FingerprintError,
+    FingerprintPolicy,
+    fingerprints_match,
+    resolve_fingerprint,
+)
 from secretzero.lockfile import Lockfile, SecretLockEntry
 from secretzero.models import Secret, Secretfile, Template
 from secretzero.secret_definition_hash import hash_secret_definition
@@ -22,18 +28,45 @@ def _import_actor(engine: SyncEngine) -> dict[str, Any]:
     )
 
 
+def _lockfile_for(engine: SyncEngine, secret: Secret) -> Lockfile:
+    return engine._lockfile_for(secret)
+
+
+def _fingerprint_for(engine: SyncEngine, secret_name: str, value: Any) -> str | None:
+    lockfile = engine._lockfile_for_name(secret_name)
+    return lockfile.fingerprint_secret_value(secret_name, value)
+
+
+def _values_consistent(engine: SyncEngine, secret_name: str, left: Any, right: Any) -> bool:
+    """Compare retrieved values without persisting a fingerprint."""
+    left_fp = _fingerprint_for(engine, secret_name, left)
+    right_fp = _fingerprint_for(engine, secret_name, right)
+    if left_fp is None and right_fp is None:
+        return left == right
+    return fingerprints_match(left_fp, right_fp)
+
+
 def _hashes_and_targets_current(
     entry: SecretLockEntry | None,
-    canonical: str,
+    canonical: str | None,
     matched_targets: list[str],
+    *,
+    policy: FingerprintPolicy,
 ) -> bool:
-    """True when secret-level and per-target hashes already match retrieved values."""
-    if entry is None or entry.hash != canonical:
+    """True when secret-level and per-target fingerprints already match retrieved values."""
+    if entry is None:
+        return False
+    if policy == FingerprintPolicy.NONE:
+        tracked = set(entry.targets.keys())
+        return tracked.issuperset(set(matched_targets))
+    if canonical is None or not fingerprints_match(entry.hash, canonical):
         return False
     tracked = set(entry.targets.keys())
     if not tracked.issuperset(set(matched_targets)):
         return False
-    return all(entry.targets.get(tid) == canonical for tid in matched_targets)
+    return all(
+        fingerprints_match(entry.target_fingerprint(tid), canonical) for tid in matched_targets
+    )
 
 
 def _retrieve_plain(engine: SyncEngine, secret: Secret) -> tuple[str | None, str | None]:
@@ -45,6 +78,21 @@ def _retrieve_plain(engine: SyncEngine, secret: Secret) -> tuple[str | None, str
     return None, None
 
 
+def _record_revisions(
+    engine: SyncEngine,
+    lockfile: Lockfile,
+    secret_name: str,
+    secret: Secret,
+    matched_targets: list[str],
+) -> None:
+    for tc in secret.targets:
+        tid = engine._build_target_id(tc)
+        if tid not in matched_targets:
+            continue
+        revision = engine._retrieve_revision_from_target(secret.name, tc)
+        lockfile.record_provider_revision(secret_name, tid, revision)
+
+
 def _apply_plain_import(
     engine: SyncEngine,
     secret: Secret,
@@ -53,6 +101,9 @@ def _apply_plain_import(
 ) -> dict[str, Any]:
     name = secret.name
     out: dict[str, Any] = {"secret": name, "kind": "plain", "status": "skipped", "detail": ""}
+    lockfile = _lockfile_for(engine, secret)
+    resolved = resolve_fingerprint(engine.secretfile, secret)
+    out["fingerprint_policy"] = resolved.policy.value
 
     if not secret.targets:
         out["detail"] = "no_targets"
@@ -61,34 +112,50 @@ def _apply_plain_import(
     value, _first_tid = _retrieve_plain(engine, secret)
     if value is None:
         out["detail"] = "not_retrievable"
+        out["verification"] = "unknown"
         return out
 
-    canonical = Lockfile._hash_value(value)
+    try:
+        canonical = lockfile.fingerprint_secret_value(name, value)
+    except FingerprintError as exc:
+        out["status"] = "error"
+        out["detail"] = str(exc)
+        out["verification"] = "unknown"
+        return out
+
     matched_targets: list[str] = []
 
     for tc in secret.targets:
         got = engine._retrieve_from_target(name, tc)
         if got is None:
             continue
-        if Lockfile._hash_value(got) != canonical:
+        if not _values_consistent(engine, name, got, value):
             out["detail"] = "target_value_mismatch"
             out["status"] = "error"
+            out["verification"] = "changed"
             return out
         matched_targets.append(engine._build_target_id(tc))
 
     if not matched_targets:
         out["detail"] = "not_retrievable"
+        out["verification"] = "unknown"
         return out
 
     def_hash = hash_secret_definition(secret, secretfile=engine.secretfile)
-    entry = engine.lockfile.get_secret_info(name)
-    if _hashes_and_targets_current(entry, canonical, matched_targets):
+    entry = lockfile.get_secret_info(name)
+    if _hashes_and_targets_current(entry, canonical, matched_targets, policy=resolved.policy):
         if not dry_run:
-            engine.lockfile.record_definition_hash(name, def_hash)
+            lockfile.record_definition_hash(name, def_hash)
+            _record_revisions(engine, lockfile, name, secret, matched_targets)
             for tid in matched_targets:
-                engine.lockfile.record_target_update(name, tid, actor=_import_actor(engine))
+                lockfile.record_target_update(name, tid, actor=_import_actor(engine))
         out["status"] = "unchanged"
-        out["detail"] = "hash_and_targets_current"
+        if resolved.policy == FingerprintPolicy.NONE:
+            out["detail"] = "targets_tracked_value_unverified"
+            out["verification"] = "unknown"
+        else:
+            out["detail"] = "hash_and_targets_current"
+            out["verification"] = "verified"
         return out
 
     if dry_run:
@@ -96,12 +163,20 @@ def _apply_plain_import(
         out["detail"] = "dry_run"
         return out
 
-    for tid in matched_targets:
-        engine.lockfile.add_secret(name, value, target_id=tid, definition_hash=def_hash)
-        engine.lockfile.record_target_update(name, tid, actor=_import_actor(engine))
+    try:
+        for tid in matched_targets:
+            lockfile.add_secret(name, value, target_id=tid, definition_hash=def_hash)
+            lockfile.record_target_update(name, tid, actor=_import_actor(engine))
+        _record_revisions(engine, lockfile, name, secret, matched_targets)
+    except FingerprintError as exc:
+        out["status"] = "error"
+        out["detail"] = str(exc)
+        out["verification"] = "unknown"
+        return out
 
     out["status"] = "imported" if not entry else "updated"
     out["detail"] = f"targets={len(matched_targets)}"
+    out["verification"] = "unknown" if resolved.policy == FingerprintPolicy.NONE else "verified"
     return out
 
 
@@ -123,6 +198,8 @@ def _import_template_fields(
 
     any_change = False
     any_error = False
+    lockfile = _lockfile_for(engine, secret)
+    resolved = resolve_fingerprint(engine.secretfile, secret)
 
     def_hash = hash_secret_definition(secret, secretfile=engine.secretfile)
 
@@ -144,30 +221,38 @@ def _import_template_fields(
             )
             continue
 
-        canonical = Lockfile._hash_value(value)
+        try:
+            canonical = lockfile.fingerprint_secret_value(field_secret_name, value)
+        except FingerprintError as exc:
+            out["fields"].append({"field": field_name, "status": "error", "detail": str(exc)})
+            any_error = True
+            continue
+
         matched: list[str] = []
+        mismatch = False
         for tc in all_targets:
             got = engine._retrieve_from_target(field_name, tc)
             if got is None:
                 continue
-            if Lockfile._hash_value(got) != canonical:
+            if not _values_consistent(engine, field_secret_name, got, value):
                 out["fields"].append(
                     {"field": field_name, "status": "error", "detail": "target_value_mismatch"}
                 )
                 any_error = True
+                mismatch = True
                 matched = []
                 break
             matched.append(engine._build_target_id(tc))
 
-        if not matched:
+        if mismatch or not matched:
             continue
 
-        entry = engine.lockfile.get_secret_info(field_secret_name)
-        if _hashes_and_targets_current(entry, canonical, matched):
+        entry = lockfile.get_secret_info(field_secret_name)
+        if _hashes_and_targets_current(entry, canonical, matched, policy=resolved.policy):
             if not dry_run:
-                engine.lockfile.record_definition_hash(field_secret_name, def_hash)
+                lockfile.record_definition_hash(field_secret_name, def_hash)
                 for tid in matched:
-                    engine.lockfile.record_target_update(
+                    lockfile.record_target_update(
                         field_secret_name, tid, actor=_import_actor(engine)
                     )
             out["fields"].append({"field": field_name, "status": "unchanged", "detail": "current"})
@@ -184,13 +269,16 @@ def _import_template_fields(
             )
             continue
 
-        for tid in matched:
-            engine.lockfile.add_secret(
-                field_secret_name, value, target_id=tid, definition_hash=def_hash
-            )
-            engine.lockfile.record_target_update(
-                field_secret_name, tid, actor=_import_actor(engine)
-            )
+        try:
+            for tid in matched:
+                lockfile.add_secret(
+                    field_secret_name, value, target_id=tid, definition_hash=def_hash
+                )
+                lockfile.record_target_update(field_secret_name, tid, actor=_import_actor(engine))
+        except FingerprintError as exc:
+            out["fields"].append({"field": field_name, "status": "error", "detail": str(exc)})
+            any_error = True
+            continue
         out["fields"].append({"field": field_name, "status": "imported", "detail": ""})
 
     if any_error:

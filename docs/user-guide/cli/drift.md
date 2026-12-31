@@ -111,12 +111,17 @@ Fetch actual secret values from targets:
 
 ### 3. Compare Hashes
 
-Calculate SHA-256 hash of actual value and compare:
+When the fingerprint policy is `standard` or `keyed`, compare the live value fingerprint with the lockfile. Policy `none` does not persist a secret-derived fingerprint, so drift reports `verification: unknown` unless an immutable provider revision can be checked:
 
 ```
+Policy standard/keyed:
 Expected: 9f86d081884c7d659a2feaa0c55ad015...
 Actual:   5e884898da28047151d0e56f8dc6292...
-Result:   ⚠️ DRIFT DETECTED
+Result:   DRIFT DETECTED
+
+Policy none:
+verification: unknown
+Result:   value cannot be independently verified
 ```
 
 ### 4. Report Results

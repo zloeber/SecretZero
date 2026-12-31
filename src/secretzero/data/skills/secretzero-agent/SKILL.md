@@ -119,11 +119,11 @@ Treat API payload semantics the same as CLI semantics.
 
 ## MCP operational tools
 
-When MCP tools are available, prefer them for **metadata-only** maintenance (hashes, counts, drift — never values):
+When MCP tools are available, prefer them for **metadata-only** maintenance (fingerprint policy, verification state, optional fingerprints, counts, drift — never values). A secret with `fingerprint_policy: none` is still managed; `verification: unknown` means SecretZero cannot independently prove the current value. Do not treat a missing hash as “unchanged.”
 
 | MCP tool | CLI parity | Use for |
 |----------|------------|---------|
-| `sz_status` | `secretzero status --format json` | Preflight, lockfile hashes, per-target sync state |
+| `sz_status` | `secretzero status --format json` | Preflight, fingerprint policy, verification state, optional fingerprints, per-target sync state |
 | `sz_sync` | `secretzero sync --format json` | Reconcile targets (non-interactive; prompts disabled) |
 | `sz_rotate` | `secretzero rotate --format json` | Rotation policy execution |
 | `sz_drift_check` | `secretzero drift --format json` | External target drift |

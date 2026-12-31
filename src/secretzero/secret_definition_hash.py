@@ -18,6 +18,7 @@ _DEFINITION_FIELDS = frozenset(
         "targets",
         "local",
         "local_allow_cloud",
+        "fingerprint",
     }
 )
 

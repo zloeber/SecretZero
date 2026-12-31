@@ -212,6 +212,7 @@ targets:
       path: string          # Secret path (required)
       mount_point: string   # KV mount point (optional, default: "secret")
       version: integer      # KV version: 1 or 2 (optional, default: 2)
+      field: string         # Optional key within the path (merge + CAS on v2)
 ```
 
 ### Configuration Options
@@ -221,6 +222,7 @@ targets:
 | `path` | string | Yes | - | Secret path in KV engine (e.g., `"myapp/config"`) |
 | `mount_point` | string | No | `"secret"` | KV mount point path |
 | `version` | integer | No | `2` | KV engine version: `1` or `2` |
+| `field` | string | No | — | Own a single key inside the path. Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. With `field`, SecretZero read-merges that key. On KV v2 the write uses check-and-set (CAS) so concurrent writers fail instead of silently clobbering siblings. KV v1 has no CAS (last-writer-wins RMW). Lockfile target ids become `vault/kv/<path>#<field>`. |
 
 ### Path Structure
 
@@ -276,6 +278,48 @@ secrets:
           mount_point: secret
           version: 2
 ```
+
+### Multi-field path (optional `field`)
+
+Seed several named keys at one KV path without overwriting siblings. Each secret owns one `field`; KV v2 writes use CAS:
+
+```yaml
+providers:
+  vault:
+    kind: vault
+    auth:
+      kind: ambient
+
+secrets:
+  - name: TLS_CHAIN
+    kind: script
+    config:
+      command: ./export.sh
+      args: [chain]
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: chain
+  - name: TLS_KEY
+    kind: script
+    config:
+      command: ./export.sh
+      args: [key]
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: key
+```
+
+After sync, `vault kv get kv/app/tls/example` shows both `chain` and `key`. Omit `field` to keep the previous whole-path `{"value": ...}` behavior.
 
 ### KV v1 Usage
 

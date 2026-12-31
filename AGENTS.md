@@ -128,104 +128,82 @@ Always choose the most appropriate workflow; fall back to the unified `agent syn
 
 This ensures SecretZero remains secure, consistent, and maintainable across its entire monorepo surface.
 
-<!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+<!-- codebase-memory:start -->
+# codebase-memory-mcp — Code Intelligence
 
-This project is indexed by GitNexus as **SecretZero** (10500 symbols, 21810 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project uses [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) for local code intelligence. Prefer its MCP tools, or the CLI (`codebase-memory-mcp cli …` / `secretzero cbm …`), to understand code, assess impact, and navigate safely.
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
+Install (macOS / Linux):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh | bash
+```
+
+Index this repository after install, and again when the graph looks stale:
+
+```bash
+codebase-memory-mcp cli index_repository --repo-path "$(pwd)"
+# or
+secretzero cbm index
+```
+
+Use the project `name` from `codebase-memory-mcp cli list_projects` in later queries.
+
+If the CBM MCP server or CLI is unavailable, say so and continue with source inspection. Do not block the task solely because the graph is missing.
 
 ## Always Do
 
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
+- Before modifying a function, class, or method, run inbound `trace_path` (or `secretzero cbm blast-radius --symbol <name>`) and report callers / likely blast radius.
+- Before committing, run `detect_changes` to see which symbols the current diff affects.
+- Warn the user if impact analysis shows high fan-in or a risky public surface before proceeding with edits.
+- When exploring unfamiliar code, use `search_graph` (and `semantic_query` when useful) instead of grepping first.
+- When you need callers, callees, or a source snippet for one symbol, use `trace_path` and `get_code_snippet`.
 
 ## When Debugging
 
-1. `gitnexus_query({query: "<error or symptom>"})` — find execution flows related to the issue
-2. `gitnexus_context({name: "<suspect function>"})` — see all callers, callees, and process participation
-3. `READ gitnexus://repo/SecretZero/process/{processName}` — trace the full execution flow step by step
-4. For regressions: `gitnexus_detect_changes({scope: "compare", base_ref: "main"})` — see what your branch changed
+1. `search_graph` / `search_code` for the error, symptom, or symbol name
+2. `trace_path` for callers and callees of the suspect function
+3. `get_code_snippet` / `get_file_outline` to read the relevant source
+4. For regressions: `detect_changes` against the working tree or `compare_graphs` between indexed snapshots
 
 ## When Refactoring
 
-- **Renaming**: MUST use `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` first. Review the preview — graph edits are safe, text_search edits need manual review. Then run with `dry_run: false`.
-- **Extracting/Splitting**: MUST run `gitnexus_context({name: "target"})` to see all incoming/outgoing refs, then `gitnexus_impact({target: "target", direction: "upstream"})` to find all external callers before moving code.
-- After any refactor: run `gitnexus_detect_changes({scope: "all"})` to verify only expected files changed.
+- CBM has no graph rename tool. Preview a rename with `search_graph` / `trace_path`, then edit source and tests; do not rely on a graph rewrite.
+- Extracting or splitting: `trace_path` inbound and outbound, then `detect_changes` after the edit.
+- After any refactor: `detect_changes` to verify only expected symbols moved.
 
 ## Never Do
 
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
+- Never treat a missing CBM edge as proof that a caller does not exist; check coverage and source.
+- Never ignore high-risk impact results.
+- Never commit graph artifacts from `.codebase-memory/` unless the team has explicitly opted into sharing that snapshot.
 
 ## Tools Quick Reference
 
-| Tool | When to use | Command |
-|------|-------------|---------|
-| `query` | Find code by concept | `gitnexus_query({query: "auth validation"})` |
-| `context` | 360-degree view of one symbol | `gitnexus_context({name: "validateUser"})` |
-| `impact` | Blast radius before editing | `gitnexus_impact({target: "X", direction: "upstream"})` |
-| `detect_changes` | Pre-commit scope check | `gitnexus_detect_changes({scope: "staged"})` |
-| `rename` | Safe multi-file rename | `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` |
-| `cypher` | Custom graph queries | `gitnexus_cypher({query: "MATCH ..."})` |
-
-## Impact Risk Levels
-
-| Depth | Meaning | Action |
-|-------|---------|--------|
-| d=1 | WILL BREAK — direct callers/importers | MUST update these |
-| d=2 | LIKELY AFFECTED — indirect deps | Should test |
-| d=3 | MAY NEED TESTING — transitive | Test if critical path |
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/SecretZero/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/SecretZero/clusters` | All functional areas |
-| `gitnexus://repo/SecretZero/processes` | All execution flows |
-| `gitnexus://repo/SecretZero/process/{name}` | Step-by-step execution trace |
+| Tool | When to use | CLI |
+|------|-------------|-----|
+| `search_graph` | Find symbols by name, semantics, or structure | `codebase-memory-mcp cli search_graph --project <name> --name-pattern '.*Handler.*'` |
+| `trace_path` | Callers, callees, data flow, blast radius | `secretzero cbm blast-radius --symbol <name>` |
+| `detect_changes` | Map the current git diff to affected symbols | `codebase-memory-mcp cli detect_changes --project <name>` |
+| `query_graph` | Read-only Cypher-like graph queries | `codebase-memory-mcp cli query_graph --project <name> --query 'MATCH (f:Function) RETURN f.name LIMIT 5'` |
+| `get_architecture` | Codebase overview | `codebase-memory-mcp cli get_architecture --project <name>` |
+| `index_repository` | Build or refresh the graph | `secretzero cbm index` |
 
 ## Self-Check Before Finishing
 
 Before completing any code modification task, verify:
-1. `gitnexus_impact` was run for all modified symbols
-2. No HIGH/CRITICAL risk warnings were ignored
-3. `gitnexus_detect_changes()` confirms changes match expected scope
-4. All d=1 (WILL BREAK) dependents were updated
-
-## Keeping the Index Fresh
-
-After committing code changes, the GitNexus index becomes stale. Re-run analyze to update it:
-
-```bash
-npx gitnexus analyze
-```
-
-If the index previously included embeddings, preserve them by adding `--embeddings`:
-
-```bash
-npx gitnexus analyze --embeddings
-```
-
-To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.embeddings` field shows the count (0 means no embeddings). **Running analyze without `--embeddings` will delete any previously generated embeddings.**
-
-> Claude Code users: A PostToolUse hook handles this automatically after `git commit` and `git merge`.
+1. Impact / inbound traces were checked for modified symbols when CBM was available
+2. High-risk callers were updated or called out
+3. `detect_changes` matches the expected edit scope when CBM was available
+4. Direct dependents were updated
 
 ## CLI
 
 | Task | Read this skill file |
 |------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
+| Understand architecture / "How does X work?" | `.agents/skills/codebase-memory/cbm-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `.agents/skills/codebase-memory/cbm-impact/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `.agents/skills/codebase-memory/cbm-debugging/SKILL.md` |
+| Tools, schema, and CLI reference | `.agents/skills/codebase-memory/cbm-guide/SKILL.md` |
 
-<!-- gitnexus:end -->
+<!-- codebase-memory:end -->

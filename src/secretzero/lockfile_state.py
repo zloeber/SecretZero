@@ -6,6 +6,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from secretzero.fingerprint import FingerprintPolicy, VerificationState
 from secretzero.lockfile import Lockfile, SecretLockEntry
 from secretzero.models import Secret, Secretfile, TargetConfig
 from secretzero.secret_definition_hash import hash_secret_definition, stored_definition_hash
@@ -24,6 +25,16 @@ def target_id(target: TargetConfig) -> str:
     return SyncEngine._build_target_id(target)
 
 
+def _target_record_tracked(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value)
+    if isinstance(value, dict):
+        return bool(value.get("tracked", True))
+    return True
+
+
 def lock_hash_for_target(
     entry: SecretLockEntry | None,
     tid: str,
@@ -35,9 +46,29 @@ def lock_hash_for_target(
         return None
     for alias in SyncEngine._target_id_aliases(target, siblings):
         found = entry.targets.get(alias)
-        if found is not None:
+        if isinstance(found, str) and found:
             return found
-    return entry.targets.get(tid)
+        if isinstance(found, dict) and _target_record_tracked(found):
+            return None
+    found = entry.targets.get(tid)
+    if isinstance(found, str) and found:
+        return found
+    return None
+
+
+def target_tracked_in_lockfile(
+    entry: SecretLockEntry | None,
+    tid: str,
+    target: TargetConfig,
+    siblings: list[TargetConfig] | None = None,
+) -> bool:
+    """True when the lockfile records this target, with or without a fingerprint."""
+    if not entry or not entry.targets:
+        return False
+    for alias in SyncEngine._target_id_aliases(target, siblings):
+        if alias in entry.targets and _target_record_tracked(entry.targets.get(alias)):
+            return True
+    return tid in entry.targets and _target_record_tracked(entry.targets.get(tid))
 
 
 def secretfile_tracking_changed(
@@ -74,22 +105,60 @@ def definition_drift_for_secret(
     return tracked != current
 
 
+def _entry_is_provisioned(entry: SecretLockEntry | None) -> bool:
+    if entry is None:
+        return False
+    if entry.hash:
+        return True
+    if entry.targets:
+        return True
+    return bool(entry.created_at)
+
+
 def sync_state_for_target(
     entry: SecretLockEntry | None,
     locked_hash: str | None,
     *,
     definition_drift: bool = False,
+    target_tracked: bool | None = None,
 ) -> str:
     """Return sync state for a target: synced | pending | drift."""
     if definition_drift:
         return "drift"
-    if not entry or not entry.hash:
+    if not _entry_is_provisioned(entry):
         return "pending"
+    tracked = target_tracked if target_tracked is not None else locked_hash is not None
+    if not tracked:
+        return "pending"
+    policy = entry.effective_policy() if entry is not None else FingerprintPolicy.STANDARD
+    if policy == FingerprintPolicy.NONE or not entry or not entry.hash:
+        # Hashless provisioning can be tracked without claiming value verification.
+        return "synced"
     if locked_hash is None:
         return "pending"
     if locked_hash == entry.hash:
         return "synced"
     return "drift"
+
+
+def verification_for_entry(
+    entry: SecretLockEntry | None,
+    *,
+    configured_policy: FingerprintPolicy | None = None,
+) -> str:
+    """Return an explicit verification state for status/MCP consumers."""
+    if entry is None:
+        return VerificationState.UNVERIFIED.value
+    policy = configured_policy or entry.effective_policy()
+    if policy == FingerprintPolicy.NONE:
+        if entry.verification == VerificationState.CHANGED.value:
+            return VerificationState.CHANGED.value
+        return VerificationState.UNKNOWN.value
+    if entry.verification:
+        return entry.verification
+    if entry.hash:
+        return VerificationState.VERIFIED.value
+    return VerificationState.UNVERIFIED.value
 
 
 def sync_state_for_secret_target(
@@ -117,4 +186,10 @@ def sync_state_for_secret_target(
     tid = target_id(target)
     siblings = list(secret.targets) if secret is not None else None
     locked = lock_hash_for_target(entry, tid, target, siblings=siblings)
-    return sync_state_for_target(entry, locked, definition_drift=definition_drift)
+    tracked = target_tracked_in_lockfile(entry, tid, target, siblings=siblings)
+    return sync_state_for_target(
+        entry,
+        locked,
+        definition_drift=definition_drift,
+        target_tracked=tracked,
+    )

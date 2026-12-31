@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from secretzero.agent import secret_supports_automatic_generation
+from secretzero.fingerprint import expose_fingerprint, resolve_fingerprint
 from secretzero.generators.traits import secret_prompts_like_static
 from secretzero.lockfile import Lockfile
 from secretzero.lockfile_state import (
@@ -25,6 +26,19 @@ logger = logging.getLogger(__name__)
 def _secret_can_set_value_web(secret: Secret) -> bool:
     """True when the dashboard may offer manual value entry (static-like generators)."""
     return secret_prompts_like_static(secret)
+
+
+def _fingerprint_preview(secretfile: Secretfile, secret: Secret, entry: Any) -> str:
+    """Return a truncated fingerprint unless the active policy forbids exposure."""
+    if entry is None:
+        return "—"
+    resolved = resolve_fingerprint(secretfile, secret)
+    exposed = expose_fingerprint(resolved.policy, getattr(entry, "hash", None))
+    if not exposed:
+        if resolved.policy.value == "none":
+            return "omitted"
+        return "—"
+    return exposed[:18] + "…"
 
 
 def format_target_line(target: TargetConfig) -> str:
@@ -105,13 +119,19 @@ def build_target_lane_ui(secret_name: str, tc: TargetConfig) -> dict[str, Any]:
         return {"dest": dest, "details": details}
 
     # --- Vault KV ---
-    if kind == "vault_kv":
+    if kind in ("vault_kv", "kv"):
         path = str(cfg.get("path", "") or cfg.get("name", "") or "")
-        dest = path if path else "—"
+        field = cfg.get("field")
+        if isinstance(field, str) and field.strip() and path:
+            dest = f"{path}#{field.strip()}"
+        else:
+            dest = path if path else "—"
         add("Mount", str(cfg.get("mount_point", "secret")))
         ver = cfg.get("version")
         if ver is not None:
             add("KV version", str(ver))
+        if isinstance(field, str) and field.strip():
+            add("Field", field.strip())
         return {"dest": dest, "details": details}
 
     # --- Azure Key Vault ---
@@ -425,7 +445,7 @@ def build_secret_rows(
                 "kind": sec.kind,
                 "has_targets": has_targets,
                 "target_groups": target_groups,
-                "hash_preview": (entry.hash[:18] + "…") if entry and entry.hash else "—",
+                "hash_preview": _fingerprint_preview(secretfile, sec, entry),
                 "updated_at": _fmt_ts(entry.updated_at) if entry else "—",
                 "last_rotated": (
                     _fmt_ts(entry.last_rotated) if entry and entry.last_rotated else "—"

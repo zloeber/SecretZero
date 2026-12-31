@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from secretzero.cli_config import AppConfig
+from secretzero.fingerprint import FingerprintPolicy
 
 SECRETFILE_MANIFEST_SPEC_VERSION = "1"
 
@@ -413,6 +414,87 @@ class SecretSource(BaseModel):
         return self
 
 
+class FingerprintSettings(BaseModel):
+    """Global or structured fingerprint configuration.
+
+    HMAC key material is never configured here. Keys come from
+    ``SZ_FINGERPRINT_KEY``, ``SZ_FINGERPRINT_KEY_FILE``, or
+    ``~/.config/secretzero/fingerprint.key``.
+    """
+
+    policy: FingerprintPolicy = Field(
+        default=FingerprintPolicy.STANDARD,
+        description="Fingerprint policy: standard (SHA-256), keyed (HMAC-SHA256), or none",
+    )
+    key_id: str = Field(
+        default="default",
+        description="Public HMAC key identifier recorded in the lockfile; never the key itself",
+    )
+
+    @field_validator("policy", mode="before")
+    @classmethod
+    def _coerce_policy(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("key_id")
+    @classmethod
+    def _validate_key_id(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("fingerprint key_id must be a non-empty identifier")
+        if any(ch.isspace() for ch in text):
+            raise ValueError("fingerprint key_id must not contain whitespace")
+        return text
+
+
+class SecretFingerprintOverride(BaseModel):
+    """Per-secret fingerprint override."""
+
+    policy: FingerprintPolicy | None = Field(
+        default=None,
+        description="Override the global fingerprint policy for this secret",
+    )
+    key_id: str | None = Field(
+        default=None,
+        description="Optional HMAC key identifier override for keyed fingerprints",
+    )
+
+    @field_validator("policy", mode="before")
+    @classmethod
+    def _coerce_policy(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("key_id")
+    @classmethod
+    def _validate_key_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            raise ValueError("fingerprint key_id must be a non-empty identifier")
+        return text
+
+
+class SecretfileDefaults(BaseModel):
+    """Optional Secretfile-wide defaults."""
+
+    fingerprint: FingerprintPolicy | FingerprintSettings | None = Field(
+        default=None,
+        description="Default fingerprint policy or settings for secrets that omit fingerprint",
+    )
+
+    @field_validator("fingerprint", mode="before")
+    @classmethod
+    def _coerce_fingerprint(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+
 class Secret(BaseModel):
     """Secret definition."""
 
@@ -456,6 +538,20 @@ class Secret(BaseModel):
             "local secrets to local/file or local/template targets only."
         ),
     )
+    fingerprint: FingerprintPolicy | SecretFingerprintOverride | None = Field(
+        default=None,
+        description=(
+            "Optional fingerprint policy override: standard, keyed, none, or an object "
+            "with policy and optional key_id. Overrides Secretfile fingerprint defaults."
+        ),
+    )
+
+    @field_validator("fingerprint", mode="before")
+    @classmethod
+    def _coerce_fingerprint(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @field_validator("local", "local_allow_cloud", mode="before")
     @classmethod
@@ -536,6 +632,17 @@ class Secretfile(BaseModel):
     """Root configuration model for Secretfile.yml."""
 
     variables: dict[str, Any] = Field(default_factory=dict)
+    defaults: SecretfileDefaults | None = Field(
+        default=None,
+        description="Optional Secretfile-wide defaults, including fingerprint policy.",
+    )
+    fingerprint: FingerprintSettings | None = Field(
+        default=None,
+        description=(
+            "Global fingerprint settings. Per-secret fingerprint overrides this block. "
+            "HMAC keys are never stored in the Secretfile."
+        ),
+    )
     metadata: Metadata | None = None
     environments: EnvironmentsConfig | None = Field(
         default=None,
