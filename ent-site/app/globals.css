@@ -19,7 +19,7 @@ body {
   padding: 0;
   background: radial-gradient(circle at 10% -20%, #0f172a 0%, var(--bg) 45%);
   color: var(--fg);
-  font-family: var(--font-plus-jakarta), system-ui, sans-serif;
+  font-family: "Segoe UI", Inter, system-ui, sans-serif;
 }
 
 a {
@@ -145,7 +145,7 @@ svg circle {
 svg text {
   fill: #bae6fd;
   font-size: 13px;
-  font-family: var(--font-plus-jakarta), system-ui, sans-serif;
+  font-family: "Segoe UI", Inter, system-ui, sans-serif;
 }
 
 svg path {

@@ -1,13 +1,13 @@
 const workflows = [
   {
-    name: "Entra Agent ID Blueprint",
+    name: "Agent Bootstrap",
     detail:
-      "Create and reconcile blueprint identities, credentials, and child agent identities through Graph-backed orchestration.",
+      "Discover pending credential requirements, render structured instructions, and complete authorized bootstrap without putting plaintext in agent responses.",
   },
   {
-    name: "Human-in-the-loop Seed",
+    name: "Human-Assisted Seeding",
     detail:
-      "Launch secure localhost web collection for pending secrets without exposing plaintext to agent logs.",
+      "Use a one-time localhost form or the persistent web dashboard for values that require human authorization.",
   },
   {
     name: "Multi-Environment Policy Lanes",
