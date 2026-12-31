@@ -27,6 +27,8 @@ For `Secretfile.yml` authoring, include this first line so YAML tooling uses the
 # yaml-language-server: $schema=https://github.com/zloeber/SecretZero/raw/refs/heads/main/Secretfile.schema.json
 version: '1.0'              # Required: Schema version
 variables: {}               # Optional: Variables for interpolation
+defaults: {}                # Optional: Secretfile-wide defaults, including fingerprint
+fingerprint: {}             # Optional: Global fingerprint policy (standard|keyed|none)
 metadata: {}                # Optional: Project metadata
 providers: {}               # Optional: Provider configurations
 secrets: []                 # Required: Secret definitions
@@ -161,6 +163,7 @@ secrets:
     local_allow_cloud: false   # Override to allow cloud targets for local secrets
     process_tags:               # Optional flow labels for graph tooling
       - auth_flow
+    fingerprint: standard      # Optional: standard | keyed | none
     targets:                   # Where to store this secret
       - provider: local
         kind: file
@@ -183,7 +186,8 @@ secrets:
 | `local_allow_cloud` | boolean | Allow non-`local` targets when `local` is true (default false) |
 | `rotation_period` | string | Rotation period (e.g., 90d, 6m, 1y) |
 | `targets` | list | List of storage targets |
-| `process_tags` | list of strings | Optional labels tying secrets to execution flows (e.g., `auth_flow`, `payment_gateway`) for GitNexus/MetaGit tooling |
+| `process_tags` | list of strings | Optional labels tying secrets to execution flows (e.g., `auth_flow`, `payment_gateway`) for SecretZero overlays and MetaGit tooling |
+| `fingerprint` | string/object | Optional override: `standard`, `keyed`, `none`, or `{policy, key_id}`. See [Fingerprint Policies](user-guide/fingerprint-policies.md). |
 
 ### Secret Source (`source`)
 
@@ -406,23 +410,21 @@ targets:
       overwrite: true
 ```
 
-### HashiCorp Vault KV Target Configuration
+### Vault KV Configuration
 
 ```yaml
 targets:
   - provider: vault
-    kind: kv
+    kind: kv                  # or vault_kv
     config:
-      path: myapp/config      # Secret path in the KV engine
-      mount_point: secret     # KV mount (default: secret)
-      version: 2              # KV engine version: 1 or 2 (default: 2)
-      key: value              # KV v2 field name within the path (default: value)
-      value_field: token      # Optional dot path selecting a field of a dict/JSON payload
+      path: app/tls/example   # KV path (required)
+      mount_point: kv         # Mount (default: secret)
+      version: 2              # 1 or 2 (default: 2)
+      field: chain            # Optional: own one key (merge + CAS on v2)
+      value_field: creds.token  # Optional: extract a nested leaf
 ```
 
-Multiple secrets may share one KV v2 path by setting different `key` values;
-writes merge into the existing field map (check-and-set) instead of
-overwriting each other. See `docs/user-guide/targets/vault.md`.
+Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. JSON object strings from SyncEngine are decoded back into KV fields. With `field`, SecretZero merges that key; KV v2 uses check-and-set. `value_field` selects a nested leaf on retrieve/store when needed. See `examples/vault-kv-fields.yml` and [Vault targets](user-guide/targets/vault.md).
 
 ## Generator Configuration
 

@@ -21,7 +21,7 @@ last_updated: 2026-05-12
 AWS target writes happen in `src/secretzero/targets/aws.py`, but the user-visible target contract is exposed through `AWSProvider.target_details`, example manifests, and generated bundle docs. If you add or change `config.format: json`, you also need to consider partial-sync read-back in `SyncEngine`, not just store-time serialization.
 
 ## Steps
-1. Run GitNexus impact before editing the relevant AWS target or sync symbols.
+1. Use codebase-memory-mcp `trace_path` / `detect_changes` before editing the relevant AWS target or sync symbols.
 2. Add a failing test first for the exact JSON behavior you want (`store`, `retrieve`, or partial sync).
 3. Keep `config.format: json` explicit: validate JSON payloads on write rather than silently accepting malformed JSON strings.
 4. Parse JSON-formatted AWS values back into Python objects on retrieve so lockfile hashing and read-back comparisons stay stable.

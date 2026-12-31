@@ -17,9 +17,10 @@ Lookup table for all pattern files in this directory. Check here before starting
 | [docs-entrypoint-parity.md](docs-entrypoint-parity.md) | Updating `README.md` and `docs/index.md` together for install/onboarding/agent-skill guidance |
 | [docs-links-lychee.md](docs-links-lychee.md) | `task docs:links` / lychee config for README and `docs/` hyperlink checks |
 | [gitlab-bundle-extension.md](gitlab-bundle-extension.md) | GitLab variables, `project: auto`, `gitlab_group_variable`, `gitlab_project_token` generator |
-| [gitnexus-metagit-integration.md](gitnexus-metagit-integration.md) | GitNexus `secrets_overlay`, MetaGit registry, discovery bindings, blast-radius CLI |
+| [codebase-memory-metagit-integration.md](codebase-memory-metagit-integration.md) | codebase-memory-mcp indexing, `secrets_overlay`, MetaGit registry, discovery bindings, blast-radius CLI |
 | [debug-sync.md](debug-sync.md) | Diagnosing sync failures across config/provider/generator/target boundaries |
 | [file-target-tfvars.md](file-target-tfvars.md) | Local `file` target `format: tfvars` for Terraform `.tfvars` assignment files |
+| [fingerprint-policies.md](fingerprint-policies.md) | Secret fingerprint policies (`standard` / `keyed` / `none`) and verification states |
 | [lockfile-import.md](lockfile-import.md) | Changing `secretzero import` / `run_lockfile_import` (hashes, status parity, import provenance) |
 | [lockfile-state-parity.md](lockfile-state-parity.md) | Changing synced/pending/drift target-state logic across web/graph/CLI surfaces |
 | [lockfile-sync-identity.md](lockfile-sync-identity.md) | Extending lockfile operator/CI identity metadata or sync provenance |
@@ -32,4 +33,5 @@ Lookup table for all pattern files in this directory. Check here before starting
 | [sz-agent-mode-spill-guard.md](sz-agent-mode-spill-guard.md) | `SZ_AGENT_MODE`, spill-safe CLI guards, `ingest preseed`, strict manifest plaintext validation |
 | [secretfile-authoring.md](secretfile-authoring.md) | Editing Secretfile structure, variables, provider mappings, and interpolation usage |
 | [vault-env-auth.md](vault-env-auth.md) | HashiCorp Vault `VAULT_ADDR`/`VAULT_TOKEN` auth and KV/`provider_read` sources |
+| [vault-kv-field.md](vault-kv-field.md) | Vault KV optional `config.field` merge + KV v2 CAS (issue #70) |
 | [terraform-cloud-provider.md](terraform-cloud-provider.md) | HCP Terraform workspace variables, variable sets, and write-only sensitive reads |

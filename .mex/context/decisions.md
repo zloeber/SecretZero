@@ -31,10 +31,10 @@ last_updated: 2026-04-10
 ### Lockfile stores only hashes and metadata
 **Date:** 2024-01-01 (inferred)  
 **Status:** Active  
-**Decision:** `.gitsecrets.lock` stores SHA-256 hashes and provenance metadata, never raw secret values.  
-**Reasoning:** Lockfile is versioned and used for audit/drift state; persisting values would create a critical security risk.  
+**Decision:** `.gitsecrets.lock` stores fingerprint/provenance metadata, never raw secret values. Default fingerprints remain unkeyed SHA-256; Secretfiles may select `keyed` HMAC-SHA256 or `none`.  
+**Reasoning:** Lockfile is versioned and used for audit/drift state; persisting values would create a critical security risk. Unkeyed fingerprints can still enable offline guessing of predictable secrets, so policy is configurable.  
 **Alternatives considered:** Encrypted lockfile payloads (rejected due to key-management burden and unnecessary risk surface).  
-**Consequences:** Partial sync for existing secrets may require retrieving values from existing targets when adding new targets.
+**Consequences:** Partial sync for existing secrets may require retrieving values from existing targets when adding new targets. Policy `none` keeps lifecycle tracking and reports verification as `unknown` unless an immutable provider revision can be checked.
 
 ### Open kind handling for extensibility
 **Date:** 2024-01-01 (inferred)  

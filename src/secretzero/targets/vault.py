@@ -1,13 +1,55 @@
 """HashiCorp Vault target implementations for SecretZero."""
 
+from __future__ import annotations
+
 import json
 from typing import Any
 
 from secretzero.targets.base import BaseTarget
 
 
+def _as_kv_leaf(secret_value: Any) -> str:
+    """Normalize a secret value to a KV field leaf (string)."""
+    if isinstance(secret_value, str):
+        return secret_value
+    return str(secret_value)
+
+
+def _parse_payload(secret_value: Any) -> Any:
+    """Decode JSON object/array strings that SyncEngine emits for structured values."""
+    if isinstance(secret_value, str):
+        stripped = secret_value.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                return json.loads(secret_value)
+            except json.JSONDecodeError:
+                return secret_value
+        return secret_value
+    return secret_value
+
+
+def _extract_dot_path(payload: Any, field_path: str | None) -> Any:
+    """Extract a nested field from a dict payload by dot path."""
+    if not field_path:
+        return payload
+    current = payload
+    for segment in field_path.split("."):
+        key = segment.strip()
+        if not key or not isinstance(current, dict) or key not in current:
+            return None
+        current = current[key]
+    return current
+
+
 class VaultKVTarget(BaseTarget):
-    """HashiCorp Vault KV v2 target."""
+    """HashiCorp Vault KV v1/v2 target.
+
+    Optional ``config.field`` writes/reads a single named key inside the KV path
+    instead of replacing the whole map (or defaulting to ``{"value": ...}``).
+    On KV v2, field writes use read + CAS so concurrent writers fail closed
+    instead of silently overwriting each other. KV v1 has no CAS, so field
+    updates are last-writer-wins read-modify-write.
+    """
 
     def __init__(
         self,
@@ -19,78 +61,39 @@ class VaultKVTarget(BaseTarget):
         Args:
             provider: Vault provider instance
             config: Target configuration including:
-                - path: Secret path in KV engine (e.g., "secret/data/myapp/config")
+                - path: Secret path in KV engine (e.g., "myapp/config")
                 - mount_point: KV mount point (default: "secret")
                 - version: KV version (1 or 2, default: 2)
-                - key: KV v2 field name within the path. When set, sync writes
-                  this one field instead of the default ``value`` key, and
-                  retrieve returns that field's value. Multiple secrets may
-                  share one path; writes merge into the existing field map.
-                - value_field: Dot path selecting a field of a dict/JSON
-                  payload when retrieving or storing (default: "value" on
-                  read; passthrough on write).
+                - field: Optional key within the path to own (merge + CAS on v2)
+                - value_field: Optional dot path used on retrieve when ``field`` is unset
         """
         super().__init__(provider=provider, config=config)
 
-    @staticmethod
-    def _field_key() -> str:
-        return "value"
-
-    def _store_field(self) -> str:
-        """Return the KV field name this secret writes to."""
-        key = self.config.get("key")
-        if isinstance(key, str) and key.strip():
-            return key.strip()
-        return self._field_key()
-
-    @staticmethod
-    def _parse_payload(secret_value: Any) -> Any:
-        """Decode dict/JSON payloads so structured values survive sync.
-
-        SyncEngine stringifies dict/list source payloads before they reach
-        targets; decode them back so Vault stores real fields instead of a
-        JSON string under ``value``.
-        """
-        if isinstance(secret_value, str):
-            stripped = secret_value.lstrip()
-            if stripped.startswith(("{", "[")):
-                try:
-                    return json.loads(secret_value)
-                except json.JSONDecodeError:
-                    return secret_value
-            return secret_value
-        return secret_value
-
-    @staticmethod
-    def _extract_field(payload: Any, field: str | None) -> Any:
-        """Extract a dot-path field from a dict payload."""
-        if not isinstance(payload, dict):
-            return payload
-        if not field:
-            return payload
-        current: Any = payload
-        for segment in field.split("."):
-            key = segment.strip()
-            if not isinstance(current, dict) or key not in current:
-                return None
-            current = current[key]
-        return current
-
-    def _resolve_client(self) -> Any:
-        """Return an authenticated hvac client, or None."""
-        try:
-            import hvac  # noqa: F401
-        except ImportError:
-            return None
-
+    def _client(self) -> Any | None:
         from secretzero.providers.vault import VaultAuth
 
-        provider = self.provider
-        if provider is None or not isinstance(provider.auth, VaultAuth):
+        if not isinstance(self.provider.auth, VaultAuth):
             return None
+        return self.provider.auth.get_client()
 
-        client = provider.auth.get_client()
-        return client
+    def _path_settings(self) -> tuple[str, str, int, str | None] | None:
+        path = self.config.get("path")
+        if not path or not isinstance(path, str):
+            return None
+        mount_point = str(self.config.get("mount_point", "secret") or "secret")
+        try:
+            version = int(self.config.get("version", 2))
+        except (TypeError, ValueError):
+            version = 2
+        field_raw = self.config.get("field")
+        field = field_raw.strip() if isinstance(field_raw, str) and field_raw.strip() else None
+        return path, mount_point, version, field
+
+    def _value_field(self) -> str | None:
+        raw = self.config.get("value_field")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        return None
 
     def store(self, secret_name: str, secret_value: Any) -> bool:
         """Store secret in Vault KV.
@@ -102,70 +105,97 @@ class VaultKVTarget(BaseTarget):
         Returns:
             True if successful, False otherwise
         """
-        client = self._resolve_client()
+        try:
+            import hvac
+            from hvac.exceptions import InvalidPath, PreconditionFailed
+        except ImportError:
+            raise ValueError("hvac not installed. Install with: pip install secretzero[vault]")
+
+        client = self._client()
         if not client:
             return False
 
-        path = self.config.get("path")
-        if not path:
+        settings = self._path_settings()
+        if not settings:
             return False
-
-        mount_point = self.config.get("mount_point", "secret")
-        version = self.config.get("version", 2)
-
-        # Prepare secret data
-        payload = self._parse_payload(secret_value)
-        if isinstance(payload, dict):
-            field = self._store_field()
-            # A configured `key` names the field within the path; without it,
-            # a dict payload keeps its own field names (structured secrets).
-            if self.config.get("key") or field != self._field_key():
-                secret_data = {field: payload.get(field, payload)}
-            else:
-                secret_data = payload
-        else:
-            secret_data = {self._store_field(): str(payload)}
+        path, mount_point, version, field = settings
+        payload = _parse_payload(secret_value)
+        value_field = self._value_field()
 
         try:
-            if version == 2:
-                # KV v2: merge into the existing field map so multiple secrets
-                # can share one path without overwriting each other's fields.
-                self._store_kv2(client, path, secret_data, mount_point)
+            if field is None:
+                if value_field and isinstance(payload, dict):
+                    extracted = _extract_dot_path(payload, value_field)
+                    secret_data = {"value": _as_kv_leaf(extracted if extracted is not None else "")}
+                elif isinstance(payload, dict):
+                    secret_data = payload
+                else:
+                    secret_data = {"value": str(payload)}
+                if version == 2:
+                    client.secrets.kv.v2.create_or_update_secret(
+                        path=path, secret=secret_data, mount_point=mount_point
+                    )
+                else:
+                    client.secrets.kv.v1.create_or_update_secret(
+                        path=path, secret=secret_data, mount_point=mount_point
+                    )
+                return True
+
+            if isinstance(payload, dict) and field in payload:
+                leaf = _as_kv_leaf(payload[field])
+            elif value_field and isinstance(payload, dict):
+                extracted = _extract_dot_path(payload, value_field)
+                leaf = _as_kv_leaf(extracted if extracted is not None else "")
             else:
-                # KV v1
-                client.secrets.kv.v1.create_or_update_secret(
-                    path=path, secret=secret_data, mount_point=mount_point
+                leaf = _as_kv_leaf(
+                    payload if not isinstance(payload, (dict, list)) else secret_value
                 )
+            if version == 2:
+                try:
+                    response = client.secrets.kv.v2.read_secret_version(
+                        path=path, mount_point=mount_point
+                    )
+                    wrapped = response.get("data", {}) if isinstance(response, dict) else {}
+                    current = wrapped.get("data") if isinstance(wrapped, dict) else None
+                    metadata = wrapped.get("metadata") if isinstance(wrapped, dict) else None
+                    secret_data = dict(current) if isinstance(current, dict) else {}
+                    cas = 0
+                    if isinstance(metadata, dict) and metadata.get("version") is not None:
+                        cas = int(metadata["version"])
+                except InvalidPath:
+                    secret_data = {}
+                    cas = 0
+
+                secret_data[field] = leaf
+                try:
+                    client.secrets.kv.v2.create_or_update_secret(
+                        path=path,
+                        secret=secret_data,
+                        mount_point=mount_point,
+                        cas=cas,
+                    )
+                except PreconditionFailed:
+                    return False
+                return True
+
+            # KV v1: no CAS — last-writer-wins read-modify-write
+            try:
+                response = client.secrets.kv.v1.read_secret(path=path, mount_point=mount_point)
+                current = response.get("data") if isinstance(response, dict) else None
+                secret_data = dict(current) if isinstance(current, dict) else {}
+            except InvalidPath:
+                secret_data = {}
+            except Exception:
+                # Some v1 mounts return empty/error instead of InvalidPath
+                secret_data = {}
+
+            secret_data[field] = leaf
+            client.secrets.kv.v1.create_or_update_secret(
+                path=path, secret=secret_data, mount_point=mount_point
+            )
             return True
         except Exception:
             return False
-
-    @staticmethod
-    def _store_kv2(client: Any, path: str, secret_data: dict[str, Any], mount_point: str) -> None:
-        """Write KV v2 fields, merging with any existing data at the path."""
-        try:
-            current = client.secrets.kv.v2.read_secret_version(
-                path=path, mount_point=mount_point
-            )
-        except Exception:
-            # Path does not exist (or is unreadable): plain create.
-            client.secrets.kv.v2.create_or_update_secret(
-                path=path, secret=secret_data, mount_point=mount_point
-            )
-            return
-
-        existing = current.get("data", {}).get("data") or {}
-        merged = dict(existing)
-        merged.update(secret_data)
-        cas = current.get("data", {}).get("metadata", {}).get("version")
-        if cas is None:
-            client.secrets.kv.v2.create_or_update_secret(
-                path=path, secret=merged, mount_point=mount_point
-            )
-            return
-        client.secrets.kv.v2.create_or_update_secret(
-            path=path, secret=merged, cas=cas, mount_point=mount_point
-        )
 
     def retrieve(self, secret_name: str) -> Any | None:
         """Retrieve secret from Vault KV.
@@ -174,66 +204,84 @@ class VaultKVTarget(BaseTarget):
             secret_name: Name of the secret
 
         Returns:
-            Secret value or None if not found
+            Secret value or None if not found. When ``field`` is set, returns that
+            key only so status/drift compare against the written leaf. When
+            ``value_field`` is set and ``field`` is unset, returns that dot path.
         """
-        client = self._resolve_client()
+        try:
+            import hvac  # noqa: F401
+        except ImportError:
+            return None
+
+        client = self._client()
         if not client:
             return None
 
-        path = self.config.get("path")
-        if not path:
+        settings = self._path_settings()
+        if not settings:
             return None
-
-        mount_point = self.config.get("mount_point", "secret")
-        version = self.config.get("version", 2)
-        key = self.config.get("key")
-        value_field = self.config.get("value_field")
+        path, mount_point, version, field = settings
 
         try:
             if version == 2:
-                # KV v2
                 response = client.secrets.kv.v2.read_secret_version(
                     path=path, mount_point=mount_point
                 )
                 data = response["data"]["data"]
             else:
-                # KV v1
                 response = client.secrets.kv.v1.read_secret(path=path, mount_point=mount_point)
                 data = response["data"]
 
-            if key:
-                field = key.strip() if isinstance(key, str) else str(key)
-                value = data.get(field)
-            elif isinstance(value_field, str) and value_field.strip():
-                value = self._extract_field(data, value_field.strip())
-            elif isinstance(data, dict) and set(data.keys()) == {"value"}:
-                # Single-field payloads collapse to the plain value.
-                value = data["value"]
-            else:
-                value = data
-            return value
+            if not isinstance(data, dict):
+                return None
+            if field is not None:
+                return data.get(field)
+            value_field = self._value_field()
+            if value_field:
+                return _extract_dot_path(data, value_field)
+            return data
         except Exception:
             return None
 
-    def resolve_target_id(self, secret_name: str) -> str | None:
-        """Include the KV field in the lockfile target ID.
+    def retrieve_revision(self, secret_name: str) -> dict[str, Any] | None:
+        """Return the current KV v2 version. KV v1 has no immutable version id."""
+        _ = secret_name
+        try:
+            import hvac  # noqa: F401
+        except ImportError:
+            return None
 
-        Secrets that share a Vault path but write different fields must get
-        distinct target IDs, otherwise the lockfile conflates them. Only
-        targets that explicitly configure ``key`` get a custom ID, so
-        existing lockfiles keep their default IDs.
-        """
-        if not self.config.get("key"):
+        client = self._client()
+        if not client:
             return None
-        path = self.config.get("path")
-        if not path:
+        settings = self._path_settings()
+        if not settings:
             return None
-        key = self._store_field()
-        mount_point = self.config.get("mount_point", "secret")
-        return f"vault:{mount_point}/{path}#{key}"
+        path, mount_point, version, _field = settings
+        if version != 2:
+            return None
+        try:
+            metadata = client.secrets.kv.v2.read_secret_metadata(path=path, mount_point=mount_point)
+            current = None
+            data = metadata.get("data") if isinstance(metadata, dict) else None
+            if isinstance(data, dict) and data.get("current_version") is not None:
+                current = int(data["current_version"])
+            if current is None:
+                return None
+            return {
+                "provider": "vault",
+                "kind": "vault_kv",
+                "version": current,
+                "immutable_version": True,
+            }
+        except Exception:
+            return None
 
     def delete(self, secret_name: str) -> bool:
         """Delete secret from Vault KV.
+
+        When ``field`` is set, removes only that key. Deletes path metadata once
+        the map is empty. Without ``field``, deletes the whole path as before.
 
         Args:
             secret_name: Name of the secret
@@ -242,35 +290,82 @@ class VaultKVTarget(BaseTarget):
             True if successful, False otherwise
         """
         try:
-            import hvac
+            import hvac  # noqa: F401
+            from hvac.exceptions import InvalidPath, PreconditionFailed
         except ImportError:
             return False
 
-        from secretzero.providers.vault import VaultAuth
-
-        if not isinstance(self.provider.auth, VaultAuth):
-            return False
-
-        client = self.provider.auth.get_client()
+        client = self._client()
         if not client:
             return False
 
-        path = self.config.get("path")
-        if not path:
+        settings = self._path_settings()
+        if not settings:
             return False
-
-        mount_point = self.config.get("mount_point", "secret")
-        version = self.config.get("version", 2)
+        path, mount_point, version, field = settings
 
         try:
+            if field is None:
+                if version == 2:
+                    client.secrets.kv.v2.delete_metadata_and_all_versions(
+                        path=path, mount_point=mount_point
+                    )
+                else:
+                    client.secrets.kv.v1.delete_secret(path=path, mount_point=mount_point)
+                return True
+
             if version == 2:
-                # KV v2: delete metadata (all versions)
-                client.secrets.kv.v2.delete_metadata_and_all_versions(
-                    path=path, mount_point=mount_point
-                )
-            else:
-                # KV v1
+                try:
+                    response = client.secrets.kv.v2.read_secret_version(
+                        path=path, mount_point=mount_point
+                    )
+                    wrapped = response.get("data", {}) if isinstance(response, dict) else {}
+                    current = wrapped.get("data") if isinstance(wrapped, dict) else None
+                    metadata = wrapped.get("metadata") if isinstance(wrapped, dict) else None
+                    secret_data = dict(current) if isinstance(current, dict) else {}
+                    cas = 0
+                    if isinstance(metadata, dict) and metadata.get("version") is not None:
+                        cas = int(metadata["version"])
+                except InvalidPath:
+                    return True
+
+                if field not in secret_data:
+                    return True
+                secret_data.pop(field, None)
+                if not secret_data:
+                    client.secrets.kv.v2.delete_metadata_and_all_versions(
+                        path=path, mount_point=mount_point
+                    )
+                    return True
+                try:
+                    client.secrets.kv.v2.create_or_update_secret(
+                        path=path,
+                        secret=secret_data,
+                        mount_point=mount_point,
+                        cas=cas,
+                    )
+                except PreconditionFailed:
+                    return False
+                return True
+
+            try:
+                response = client.secrets.kv.v1.read_secret(path=path, mount_point=mount_point)
+                current = response.get("data") if isinstance(response, dict) else None
+                secret_data = dict(current) if isinstance(current, dict) else {}
+            except InvalidPath:
+                return True
+            except Exception:
+                return True
+
+            if field not in secret_data:
+                return True
+            secret_data.pop(field, None)
+            if not secret_data:
                 client.secrets.kv.v1.delete_secret(path=path, mount_point=mount_point)
+                return True
+            client.secrets.kv.v1.create_or_update_secret(
+                path=path, secret=secret_data, mount_point=mount_point
+            )
             return True
         except Exception:
             return False

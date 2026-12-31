@@ -49,15 +49,17 @@ secrets:
 
 The lockfile (`.gitsecrets.lock`) is automatically generated and tracks:
 
-- Generated secret hashes (SHA-256)
+- Secret fingerprints according to the configured policy (`standard` SHA-256, `keyed` HMAC-SHA256, or none)
 - Creation and update timestamps
 - Rotation history and counts
-- Secret metadata
+- Secret metadata, including verification state
+
+See [Fingerprint Policies](../fingerprint-policies.md).
 
 **Location**: Project root (default: `./.gitsecrets.lock`)
 
 !!! warning "Version Control"
-    The lockfile contains hashes, not actual secret values. Default recommendation is to commit lockfiles, using one lockfile per environment lane for GitOps/IaC workflows. See [Lockfile Version Control Policy](../lockfile-version-control-policy.md).
+    The lockfile contains fingerprints and metadata, not actual secret values. Default recommendation is to commit lockfiles, using one lockfile per environment lane for GitOps/IaC workflows. Unkeyed fingerprints can still enable offline guessing of predictable secrets. See [Lockfile Version Control Policy](../lockfile-version-control-policy.md) and [Fingerprint Policies](../fingerprint-policies.md).
 
 **Example lockfile structure**:
 
@@ -151,7 +153,7 @@ Secrets are the core entities managed by SecretZero. Each secret definition incl
 - **Config**: Generator-specific configuration
 - **Targets**: Where to store the generated value
 - **Rotation Policy**: When to regenerate the secret
-- **Process tags** (optional): Short labels (for example `auth_flow`) used by GitNexus/MetaGit overlays to relate secrets to execution flows
+- **Process tags** (optional): Short labels (for example `auth_flow`) used by SecretZero overlays and MetaGit to relate secrets to execution flows
 - **Local secrets** (optional): Set `local: true` to keep sync state in `.gitsecrets.local.lock` on each workstation (see [Local-only secrets](../local-secrets.md))
 
 ```yaml

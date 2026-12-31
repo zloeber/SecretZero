@@ -99,7 +99,9 @@ secretzero show api_key --file Secretfile.prod.yml --lockfile .prod.lock
 | `Generated` | Whether secret exists in lockfile |
 | `Created` | When secret was first generated |
 | `Updated` | When secret was last updated |
-| `Hash` | SHA-256 hash (first 16 chars) |
+| `Hash` | Fingerprint prefix when the active policy persists one; omitted for policy `none` |
+| `Fingerprint policy` | `standard`, `keyed`, or `none` |
+| `Verification` | `verified`, `changed`, `unknown`, or `unverified` |
 
 ### Targets
 

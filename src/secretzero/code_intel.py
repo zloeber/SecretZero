@@ -1,15 +1,16 @@
-"""GitNexus / MetaGit integration helpers for relational secret intelligence.
+"""Code intelligence helpers for SecretZero sidecars and codebase-memory-mcp.
 
-Produces `.gitnexus/secrets_overlay.json` for knowledge-graph ingestion and
-optional `~/.metagit.yml` fragments for workspace situational awareness.
+Produces ``.secretzero/secrets_overlay.json`` for relational secret metadata and
+optional ``~/.metagit.yml`` fragments. Graph indexing and blast-radius queries
+go through `codebase-memory-mcp <https://github.com/DeusData/codebase-memory-mcp>`_.
 
-The overlay is written only into a ``.gitnexus`` directory that already exists
-(a GitNexus index or ``secretzero discover`` bindings). Set
-``SZ_GITNEXUS_OVERLAY=1`` to create that directory anyway.
-``SZ_NO_GITNEXUS_OVERLAY=1`` skips the write entirely.
+The overlay is written only into a ``.secretzero`` directory that already exists
+(typically created by ``secretzero discover``). Set ``SZ_SECRETS_OVERLAY=1`` to
+create that directory anyway. ``SZ_NO_SECRETS_OVERLAY=1`` skips the write.
 
-No network I/O — local files and optional subprocess calls when GitNexus CLI
-is installed.
+Legacy ``SZ_*_GITNEXUS_*`` environment variables are still honored as aliases.
+Reads of ``discovery_bindings.json`` fall back to a leftover ``.gitnexus``
+directory, but SecretZero never writes ``.gitnexus``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -29,25 +30,28 @@ import yaml
 from secretzero.models import Secretfile
 
 OVERLAY_SCHEMA_VERSION = "1"
-# Documented node kind for LadybugDB / GitNexus consumers (contract string).
-LADYBUG_SECRET_BINDING_KIND = "secretzero.secret_binding"
+SECRET_BINDING_KIND = "secretzero.secret_binding"
+SIDECAR_DIRNAME = ".secretzero"
+LEGACY_SIDECAR_DIRNAME = ".gitnexus"
+CBM_BIN = "codebase-memory-mcp"
+
+_TRUE = {"1", "true", "yes"}
 
 
-def gitnexus_overlay_disabled() -> bool:
-    return os.environ.get("SZ_NO_GITNEXUS_OVERLAY", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+def _env_truthy(*names: str) -> bool:
+    for name in names:
+        if os.environ.get(name, "").strip().lower() in _TRUE:
+            return True
+    return False
 
 
-def gitnexus_overlay_forced() -> bool:
-    """True when the operator asked to create ``.gitnexus`` even if none exists."""
-    return os.environ.get("SZ_GITNEXUS_OVERLAY", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+def secrets_overlay_disabled() -> bool:
+    return _env_truthy("SZ_NO_SECRETS_OVERLAY", "SZ_NO_GITNEXUS_OVERLAY")
+
+
+def secrets_overlay_forced() -> bool:
+    """True when the operator asked to create ``.secretzero`` even if none exists."""
+    return _env_truthy("SZ_SECRETS_OVERLAY", "SZ_GITNEXUS_OVERLAY")
 
 
 def _git_toplevel(start: Path) -> Path | None:
@@ -70,17 +74,7 @@ def _git_toplevel(start: Path) -> Path | None:
     return Path(text) if text else None
 
 
-def resolve_gitnexus_dir(
-    secretfile_path: Path,
-    repo_root: Path,
-    *,
-    create: bool = False,
-) -> Path | None:
-    """Find an existing ``.gitnexus`` directory.
-
-    Prefers the git work-tree index, then ``repo_root``, then the Secretfile
-    directory. A new directory is created only when ``create`` is true.
-    """
+def _candidate_roots(secretfile_path: Path, repo_root: Path) -> list[Path]:
     secretfile_dir = secretfile_path.parent.resolve()
     root = repo_root.resolve()
     candidates: list[Path] = []
@@ -88,11 +82,11 @@ def resolve_gitnexus_dir(
     if toplevel is None:
         toplevel = _git_toplevel(secretfile_dir)
     if toplevel is not None:
-        candidates.append(toplevel / ".gitnexus")
-    candidates.append(root / ".gitnexus")
-    candidates.append(secretfile_dir / ".gitnexus")
-
+        candidates.append(toplevel)
+    candidates.append(root)
+    candidates.append(secretfile_dir)
     seen: set[Path] = set()
+    ordered: list[Path] = []
     for path in candidates:
         try:
             key = path.resolve()
@@ -101,18 +95,35 @@ def resolve_gitnexus_dir(
         if key in seen:
             continue
         seen.add(key)
+        ordered.append(path)
+    return ordered
+
+
+def resolve_sidecar_dir(
+    secretfile_path: Path,
+    repo_root: Path,
+    *,
+    create: bool = False,
+) -> Path | None:
+    """Find an existing ``.secretzero`` directory.
+
+    Prefers the git work-tree sidecar, then ``repo_root``, then the Secretfile
+    directory. A new directory is created only when ``create`` is true.
+    """
+    secretfile_dir = secretfile_path.parent.resolve()
+    for root in _candidate_roots(secretfile_path, repo_root):
+        path = root / SIDECAR_DIRNAME
         if path.is_dir():
             return path
-
     if not create:
         return None
-    dest = secretfile_dir / ".gitnexus"
+    dest = secretfile_dir / SIDECAR_DIRNAME
     dest.mkdir(parents=True, exist_ok=True)
     return dest
 
 
 def metagit_registry_enabled() -> bool:
-    return os.environ.get("SZ_METAGIT_REGISTRY", "").strip().lower() in ("1", "true", "yes")
+    return _env_truthy("SZ_METAGIT_REGISTRY")
 
 
 def _repo_slug(repo_root: Path) -> str:
@@ -152,8 +163,7 @@ def secret_density_score(secret_count: int, repo_root: Path) -> float:
     return round(float(secret_count) / float(denom), 6)
 
 
-def load_discovery_bindings(repo_root: Path) -> dict[str, Any]:
-    path = repo_root / ".gitnexus" / "discovery_bindings.json"
+def _bindings_from_file(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
@@ -164,6 +174,13 @@ def load_discovery_bindings(repo_root: Path) -> dict[str, Any]:
     return bindings if isinstance(bindings, dict) else {}
 
 
+def load_discovery_bindings(repo_root: Path) -> dict[str, Any]:
+    current = _bindings_from_file(repo_root / SIDECAR_DIRNAME / "discovery_bindings.json")
+    if current:
+        return current
+    return _bindings_from_file(repo_root / LEGACY_SIDECAR_DIRNAME / "discovery_bindings.json")
+
+
 def build_secrets_overlay(
     secretfile: Secretfile,
     *,
@@ -171,7 +188,7 @@ def build_secrets_overlay(
     repo_root: Path,
     discovery_bindings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build secrets_overlay.json payload (LadybugDB-oriented graph hints)."""
+    """Build secrets_overlay.json payload for graph and agent consumers."""
     root = repo_root.resolve()
     bindings_map = (
         discovery_bindings if discovery_bindings is not None else load_discovery_bindings(root)
@@ -202,7 +219,7 @@ def build_secrets_overlay(
         line_no = b.get("line_number")
         uri_name = quote(s.name, safe="")
         entry: dict[str, Any] = {
-            "kind": LADYBUG_SECRET_BINDING_KIND,
+            "kind": SECRET_BINDING_KIND,
             "process_tags": list(s.process_tags),
             "symbol_ids": symbol_ids,
             "fqns": fqns,
@@ -220,7 +237,7 @@ def build_secrets_overlay(
 
     return {
         "schema_version": OVERLAY_SCHEMA_VERSION,
-        "ladybug_schema_profile": "gitnexus.secret_overlay.v1",
+        "schema_profile": "secretzero.secret_overlay.v1",
         "repo_slug": slug,
         "repo_root": str(root),
         "secretfile": str(secretfile_path.resolve()),
@@ -235,7 +252,7 @@ def write_secrets_overlay(
     *,
     out_dir: Path | None = None,
 ) -> Path:
-    dest = out_dir if out_dir is not None else secretfile_path.parent / ".gitnexus"
+    dest = out_dir if out_dir is not None else secretfile_path.parent / SIDECAR_DIRNAME
     dest.mkdir(parents=True, exist_ok=True)
     path = dest / "secrets_overlay.json"
     path.write_text(json.dumps(overlay, indent=2, sort_keys=False) + "\n", encoding="utf-8")
@@ -281,7 +298,7 @@ def merge_metagit_registry(secretfile_path: Path, secretfile: Secretfile) -> Pat
     return mg_path
 
 
-def emit_gitnexus_sidecars(
+def emit_code_intel_sidecars(
     *,
     secretfile_path: Path,
     secretfile: Secretfile,
@@ -289,19 +306,24 @@ def emit_gitnexus_sidecars(
 ) -> dict[str, Any]:
     """Write overlay (and optionally MetaGit registry). Returns summary dict.
 
-    Does not create ``.gitnexus`` unless that directory already exists or
-    ``SZ_GITNEXUS_OVERLAY`` is set. ``SZ_NO_GITNEXUS_OVERLAY`` always wins.
+    Does not create ``.secretzero`` unless that directory already exists or
+    ``SZ_SECRETS_OVERLAY`` is set. ``SZ_NO_SECRETS_OVERLAY`` always wins.
     """
-    if gitnexus_overlay_disabled():
-        return {"skipped": True, "reason": "SZ_NO_GITNEXUS_OVERLAY"}
+    if secrets_overlay_disabled():
+        reason = (
+            "SZ_NO_SECRETS_OVERLAY"
+            if _env_truthy("SZ_NO_SECRETS_OVERLAY")
+            else "SZ_NO_GITNEXUS_OVERLAY"
+        )
+        return {"skipped": True, "reason": reason}
     root = repo_root if repo_root is not None else secretfile_path.parent.resolve()
-    out_dir = resolve_gitnexus_dir(
+    out_dir = resolve_sidecar_dir(
         secretfile_path,
         root,
-        create=gitnexus_overlay_forced(),
+        create=secrets_overlay_forced(),
     )
     if out_dir is None:
-        return {"skipped": True, "reason": "no_gitnexus_workspace"}
+        return {"skipped": True, "reason": "no_secretzero_sidecar"}
     overlay = build_secrets_overlay(
         secretfile,
         secretfile_path=secretfile_path,
@@ -318,78 +340,115 @@ def emit_gitnexus_sidecars(
     return out
 
 
-def run_gitnexus_analyze_skills(cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run `gitnexus analyze --skills` when CLI is available."""
+def _run_cbm(
+    args: list[str],
+    *,
+    cwd: Path,
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["gitnexus", "analyze", "--skills"],
+            [CBM_BIN, *args],
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=timeout,
             check=False,
         )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
-            args=["gitnexus", "analyze", "--skills"],
+            args=[CBM_BIN, *args],
             returncode=127,
             stdout="",
-            stderr="gitnexus executable not found on PATH",
+            stderr=f"{CBM_BIN} executable not found on PATH",
         )
     except OSError as exc:
         return subprocess.CompletedProcess(
-            args=["gitnexus", "analyze", "--skills"],
+            args=[CBM_BIN, *args],
             returncode=1,
             stdout="",
             stderr=str(exc),
         )
 
 
-def run_gitnexus_blast_radius(
+def resolve_cbm_project_name(cwd: Path) -> str:
+    """Return the indexed CBM project name for ``cwd``, else the directory name."""
+    listed = _run_cbm(["cli", "list_projects", "--format", "json"], cwd=cwd, timeout=30)
+    if listed.returncode == 0 and listed.stdout.strip():
+        try:
+            payload = json.loads(listed.stdout)
+        except json.JSONDecodeError:
+            payload = None
+        projects = []
+        if isinstance(payload, dict):
+            raw = payload.get("projects")
+            if isinstance(raw, list):
+                projects = raw
+        elif isinstance(payload, list):
+            projects = payload
+        resolved = str(cwd.resolve())
+        for item in projects:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            root = item.get("root") or item.get("repo_path") or item.get("path")
+            if isinstance(name, str) and name and isinstance(root, str):
+                try:
+                    if Path(root).resolve() == cwd.resolve():
+                        return name
+                except OSError:
+                    if root == resolved:
+                        return name
+        for item in projects:
+            if isinstance(item, dict) and item.get("name") == cwd.name:
+                return str(item["name"])
+    return cwd.name or "repo"
+
+
+def run_cbm_index(cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Index ``cwd`` with codebase-memory-mcp."""
+    return _run_cbm(
+        ["cli", "index_repository", "--repo-path", str(cwd.resolve())],
+        cwd=cwd,
+        timeout=600,
+    )
+
+
+def run_cbm_blast_radius(
     symbol_fqn: str,
     cwd: Path | None = None,
     *,
     extra_args: list[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Invoke GitNexus impact-style analysis for a symbol FQN.
-
-    Uses `gitnexus impact` when present; falls back to `npx gitnexus impact`.
-    """
+    """Trace inbound callers for a symbol via codebase-memory-mcp."""
     cwd = cwd or Path.cwd()
-    args_base = ["impact", "--target", symbol_fqn]
+    project = resolve_cbm_project_name(cwd)
+    args = [
+        "cli",
+        "trace_path",
+        "--project",
+        project,
+        "--function-name",
+        symbol_fqn,
+        "--direction",
+        "inbound",
+        "--format",
+        "json",
+    ]
     if extra_args:
-        args_base.extend(extra_args)
-
-    for cmd in (["gitnexus"], ["npx", "gitnexus"]):
-        full = cmd + args_base
-        try:
-            return subprocess.run(
-                full,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-        except FileNotFoundError:
-            continue
-        except OSError:
-            continue
-    return subprocess.CompletedProcess(
-        args=["gitnexus", "impact"],
-        returncode=127,
-        stdout="",
-        stderr="Neither gitnexus nor npx on PATH",
-    )
+        args.extend(extra_args)
+    return _run_cbm(args, cwd=cwd, timeout=300)
 
 
 def format_blast_radius_cli(symbol_fqn: str, cwd: Path | None = None) -> str:
-    """Shell one-liner hint for agents (gitnexus vs npx)."""
+    """Shell one-liner hint for agents."""
     cwd = cwd or Path.cwd()
     safe = re.sub(r"['\"\\]", "", symbol_fqn)
+    project = cwd.name or "repo"
     return (
         f"cd {sh_quote(str(cwd.resolve()))} && "
-        f"(gitnexus impact --target {sh_quote(safe)} || npx gitnexus impact --target {sh_quote(safe)})"
+        f"{CBM_BIN} cli trace_path --project {sh_quote(project)} "
+        f"--function-name {sh_quote(safe)} --direction inbound --format json"
     )
 
 
@@ -401,7 +460,8 @@ def sh_quote(s: str) -> str:
 def print_impact_suggestion(symbol_fqn: str, *, stream: Any = None) -> None:
     stream = stream or sys.stderr
     stream.write(
-        "GitNexus CLI not found. Install GitNexus or run:\n  "
+        "codebase-memory-mcp CLI not found. Install it from "
+        "https://github.com/DeusData/codebase-memory-mcp or run:\n  "
         + format_blast_radius_cli(symbol_fqn)
         + "\n"
     )

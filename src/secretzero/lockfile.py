@@ -6,8 +6,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from secretzero.fingerprint import (
+    FingerprintPolicy,
+    ResolvedFingerprint,
+    VerificationState,
+    compare_live_to_stored,
+    compute_fingerprint,
+    resolve_fingerprint,
+)
 from secretzero.models import SECRETFILE_MANIFEST_SPEC_VERSION
 
 
@@ -21,10 +29,23 @@ class TargetUpdate(BaseModel):
     )
 
 
+class TargetFingerprintRecord(BaseModel):
+    """Per-target lockfile record used when no secret-derived fingerprint is stored."""
+
+    tracked: bool = True
+    provider_revision: dict[str, Any] | None = Field(
+        default=None,
+        description="Non-secret provider revision metadata captured at last sync",
+    )
+
+
 class SecretLockEntry(BaseModel):
     """Lockfile entry for a single secret."""
 
-    hash: str
+    hash: str | None = Field(
+        default=None,
+        description="Secret-derived fingerprint; omitted when fingerprint policy is none",
+    )
     created_at: str
     updated_at: str
     last_rotated: str | None = None
@@ -33,11 +54,74 @@ class SecretLockEntry(BaseModel):
         default=None,
         description="SHA-256 of the Secretfile secret definition at last sync",
     )
-    targets: dict[str, str] = Field(default_factory=dict)  # target_id -> hash
+    fingerprint_policy: str | None = Field(
+        default=None,
+        description="Fingerprint policy used when this entry was last written",
+    )
+    fingerprint_algorithm: str | None = Field(
+        default=None,
+        description="Fingerprint algorithm identifier (sha256 or hmac-sha256)",
+    )
+    fingerprint_algorithm_version: int | None = Field(
+        default=None,
+        description="Fingerprint algorithm version for migration compatibility",
+    )
+    fingerprint_key_id: str | None = Field(
+        default=None,
+        description="HMAC key identifier; never the key material",
+    )
+    verification: str | None = Field(
+        default=None,
+        description="Last recorded verification state: verified, changed, unknown, unverified",
+    )
+    verification_method: str | None = Field(
+        default=None,
+        description="How verification was established: fingerprint, provider_revision, provisioned",
+    )
+    targets: dict[str, Any] = Field(default_factory=dict)  # target_id -> hash or tracked record
+    target_revisions: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Per-target provider revision metadata (no secret values)",
+    )
     target_provenance: dict[str, list[TargetUpdate]] = Field(
         default_factory=dict,
         description="Per-target provenance history (up to last 3 updates per target)",
     )
+
+    @field_validator("targets", mode="before")
+    @classmethod
+    def _coerce_targets(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        coerced: dict[str, Any] = {}
+        for key, item in value.items():
+            if isinstance(item, TargetFingerprintRecord):
+                coerced[key] = item.model_dump(mode="json", exclude_none=True)
+            else:
+                coerced[key] = item
+        return coerced
+
+    def effective_policy(self) -> FingerprintPolicy:
+        """Return stored policy, treating legacy hash-only entries as standard."""
+        if self.fingerprint_policy:
+            try:
+                return FingerprintPolicy(self.fingerprint_policy)
+            except ValueError:
+                return FingerprintPolicy.STANDARD
+        if self.hash:
+            return FingerprintPolicy.STANDARD
+        return FingerprintPolicy.NONE
+
+    def target_fingerprint(self, target_id: str) -> str | None:
+        """Return a stored target fingerprint string, if the record has one."""
+        raw = self.targets.get(target_id)
+        if isinstance(raw, str) and raw:
+            return raw
+        return None
+
+    def target_is_tracked(self, target_id: str) -> bool:
+        """True when the target id is present in the lockfile, with or without a fingerprint."""
+        return target_id in self.targets
 
 
 class LockfileSyncIdentity(BaseModel):
@@ -110,6 +194,22 @@ class Lockfile(BaseModel):
         default=None, description="Metadata about the source Secretfile"
     )
     metadata: dict[str, Any] = Field(default_factory=dict)
+    _fingerprint_secretfile: Any = PrivateAttr(default=None)
+
+    def bind_secretfile(self, secretfile: Any) -> None:
+        """Attach the active Secretfile so value fingerprints follow configured policy."""
+        self._fingerprint_secretfile = secretfile
+
+    def resolve_secret_fingerprint(self, secret_name: str) -> ResolvedFingerprint:
+        """Resolve fingerprint settings for *secret_name*, including template fields."""
+        secretfile = self._fingerprint_secretfile
+        secret = None
+        if secretfile is not None:
+            for candidate in getattr(secretfile, "secrets", []) or []:
+                if candidate.name == secret_name or secret_name.startswith(f"{candidate.name}."):
+                    secret = candidate
+                    break
+        return resolve_fingerprint(secretfile, secret)
 
     def is_semantically_empty(self) -> bool:
         """Return True when the lockfile has no persisted state.
@@ -136,35 +236,50 @@ class Lockfile(BaseModel):
             is_rotation: Whether this update is a rotation
             definition_hash: Optional Secretfile definition hash for drift tracking
         """
-        value_hash = self._hash_value(secret_value)
+        resolved = self.resolve_secret_fingerprint(secret_name)
+        digest = compute_fingerprint(secret_value, resolved)
         now = datetime.now(UTC).isoformat()
 
         if secret_name in self.secrets:
             # Update existing entry
             entry = self.secrets[secret_name]
             old_hash = entry.hash
-            entry.hash = value_hash
+            self._apply_fingerprint(entry, digest)
             entry.updated_at = now
 
-            # Track rotation if value changed
-            if is_rotation and old_hash != value_hash:
-                entry.last_rotated = now
-                entry.rotation_count += 1
+            # Track rotation if value changed. Hashless mode cannot detect a
+            # value change from persisted fingerprints, so rotation still
+            # increments when the caller marks the write as a rotation.
+            if is_rotation:
+                if digest.digest is None:
+                    entry.last_rotated = now
+                    entry.rotation_count += 1
+                elif old_hash != digest.digest:
+                    entry.last_rotated = now
+                    entry.rotation_count += 1
         else:
             # Create new entry
             entry = SecretLockEntry(
-                hash=value_hash,
+                hash=digest.digest,
                 created_at=now,
                 updated_at=now,
             )
+            self._apply_fingerprint(entry, digest)
             self.secrets[secret_name] = entry
 
-        # Track target-specific hash if provided
+        # Track target-specific fingerprint or hashless tracked marker
         if target_id:
-            entry.targets[target_id] = value_hash
+            self._record_target_fingerprint(entry, target_id, digest)
 
         if definition_hash is not None:
             entry.definition_hash = definition_hash
+
+        if digest.digest is None:
+            entry.verification = VerificationState.UNKNOWN.value
+            entry.verification_method = "provisioned"
+        else:
+            entry.verification = VerificationState.VERIFIED.value
+            entry.verification_method = "fingerprint"
 
     def record_definition_hash(self, secret_name: str, definition_hash: str) -> None:
         """Persist the Secretfile definition hash for an existing lockfile entry."""
@@ -209,10 +324,30 @@ class Lockfile(BaseModel):
         if not self.has_secret(secret_name):
             return True
 
-        current_hash = self.get_secret_hash(secret_name)
-        new_hash = self._hash_value(new_value)
+        resolved = self.resolve_secret_fingerprint(secret_name)
+        if resolved.policy == FingerprintPolicy.NONE:
+            # Absence of a fingerprint is not evidence that the value is unchanged.
+            return True
 
-        return current_hash != new_hash
+        current_hash = self.get_secret_hash(secret_name)
+        new_digest = compute_fingerprint(new_value, resolved)
+        if current_hash is None or new_digest.digest is None:
+            return True
+        entry = self.secrets.get(secret_name)
+        if entry is None:
+            return True
+        comparison = compare_live_to_stored(
+            new_value,
+            resolved,
+            current_hash,
+            stored_policy=entry.effective_policy(),
+            stored_key_id=entry.fingerprint_key_id,
+            stored_algorithm_version=entry.fingerprint_algorithm_version,
+        )
+        if comparison == "match":
+            return False
+        # previous_match still needs a rewrite onto the current key_id.
+        return True
 
     def get_secret_info(self, secret_name: str) -> SecretLockEntry | None:
         """Get full lockfile entry for a secret.
@@ -394,9 +529,68 @@ class Lockfile(BaseModel):
         if len(history) > 3:
             entry.target_provenance[target_id] = history[-3:]
 
+    def _apply_fingerprint(self, entry: SecretLockEntry, digest: Any) -> None:
+        """Write fingerprint metadata, omitting secret-derived digests for policy none."""
+        entry.fingerprint_policy = digest.policy.value
+        if digest.digest is None:
+            entry.hash = None
+            entry.fingerprint_algorithm = None
+            entry.fingerprint_algorithm_version = None
+            entry.fingerprint_key_id = None
+            return
+        entry.hash = digest.digest
+        entry.fingerprint_algorithm = digest.algorithm
+        entry.fingerprint_algorithm_version = digest.algorithm_version
+        entry.fingerprint_key_id = digest.key_id
+
+    def _record_target_fingerprint(
+        self,
+        entry: SecretLockEntry,
+        target_id: str,
+        digest: Any,
+        provider_revision: dict[str, Any] | None = None,
+    ) -> None:
+        if digest.digest is None:
+            record: dict[str, Any] = {"tracked": True}
+            if provider_revision:
+                record["provider_revision"] = provider_revision
+                entry.target_revisions[target_id] = provider_revision
+            entry.targets[target_id] = record
+            return
+        entry.targets[target_id] = digest.digest
+        if provider_revision:
+            entry.target_revisions[target_id] = provider_revision
+
+    def record_provider_revision(
+        self,
+        secret_name: str,
+        target_id: str,
+        revision: dict[str, Any] | None,
+    ) -> None:
+        """Persist non-secret provider revision metadata for a tracked target."""
+        if not revision:
+            return
+        entry = self.secrets.get(secret_name)
+        if entry is None:
+            return
+        entry.target_revisions[target_id] = revision
+        current = entry.targets.get(target_id)
+        if isinstance(current, dict):
+            current["provider_revision"] = revision
+            entry.targets[target_id] = current
+
+    def fingerprint_secret_value(self, secret_name: str, secret_value: Any) -> str | None:
+        """Return the active policy fingerprint for *secret_value*, or None if hashless."""
+        resolved = self.resolve_secret_fingerprint(secret_name)
+        return compute_fingerprint(secret_value, resolved).digest
+
     @staticmethod
     def _hash_value(value: Any) -> str:
-        """Create a one-way hash of a secret value.
+        """Create a one-way SHA-256 hash of metadata or a secret value.
+
+        Secretfile content, definition hashes, and variable-context hashes always
+        use this unkeyed digest. Secret *value* fingerprints go through
+        ``fingerprint_secret_value`` / ``add_secret`` so policy can disable or key them.
 
         Args:
             value: Value to hash (string or structured value)
@@ -468,6 +662,16 @@ class Lockfile(BaseModel):
             for secret_entry in secrets.values():
                 if not isinstance(secret_entry, dict):
                     continue
+                if secret_entry.get("fingerprint_policy") == FingerprintPolicy.NONE.value:
+                    secret_entry.pop("hash", None)
+                    secret_entry.pop("fingerprint_algorithm", None)
+                    secret_entry.pop("fingerprint_algorithm_version", None)
+                    secret_entry.pop("fingerprint_key_id", None)
+                    targets = secret_entry.get("targets")
+                    if isinstance(targets, dict):
+                        for tid, item in list(targets.items()):
+                            if isinstance(item, str):
+                                targets[tid] = {"tracked": True}
                 provenance = secret_entry.get("target_provenance")
                 if not isinstance(provenance, dict):
                     continue

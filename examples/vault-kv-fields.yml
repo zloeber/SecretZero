@@ -1,0 +1,62 @@
+# Example: multiple secrets sharing one Vault KV path via config.field
+#
+# Without field, each sync replaces the whole map with {"value": ...}.
+# With field, SecretZero merges that key (KV v2 uses CAS).
+#
+# Prerequisites:
+#   export VAULT_ADDR=https://vault.example.com:8200
+#   export VAULT_TOKEN=hvs....          # or: vault login
+#
+# Usage:
+#   secretzero sync -f examples/vault-kv-fields.yml --dry-run
+
+providers:
+  vault:
+    kind: vault
+    auth:
+      kind: ambient
+      config:
+        url: ${VAULT_ADDR}
+
+secrets:
+  - name: TLS_CHAIN
+    kind: static
+    config:
+      value: null
+    agent_instructions:
+      summary: Paste the PEM certificate chain for app/tls/example
+      steps:
+        - action: Obtain the chain PEM from your CA or TLS store
+          description: Copy the certificate chain that consumers read as field chain
+        - action: secretzero agent sync --web
+          description: Prefer the one-shot web form so the value never enters chat
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: chain
+
+  - name: TLS_KEY
+    kind: static
+    config:
+      value: null
+    agent_instructions:
+      summary: Paste the private key for app/tls/example
+      steps:
+        - action: Obtain the matching private key
+          description: Copy the private key that consumers read as field key
+        - action: secretzero agent sync --web
+          description: Prefer the one-shot web form so the value never enters chat
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: key
+
+templates: {}

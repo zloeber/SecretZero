@@ -450,8 +450,11 @@ def _map_target_to_resources(
 
         path = cfg.get("path", f"secret/data/{secret.name}")
         mount_point = cfg.get("mount_point", "secret")
-
-        data_expr = f'${{jsonencode({{"value" = {value_expr}}})}}'
+        field = cfg.get("field")
+        if isinstance(field, str) and field.strip():
+            data_expr = f'${{jsonencode({{"{field.strip()}" = {value_expr}}})}}'
+        else:
+            data_expr = f'${{jsonencode({{"value" = {value_expr}}})}}'
 
         attrs: dict[str, Any] = {
             "mount": mount_point,

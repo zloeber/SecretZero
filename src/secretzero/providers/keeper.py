@@ -83,7 +83,8 @@ class KeeperAuth(ProviderAuth):
         except ImportError:
             logger.error(
                 "keepercommander is required for Keeper provider. "
-                "Install with: pip install secretzero[keeper]"
+                "The secretzero[keeper] extra is temporarily unpublished "
+                "pending a patched Pillow release."
             )
             return False
         except Exception as exc:
@@ -114,7 +115,10 @@ class KeeperProvider(BaseProvider):
 
     display_name = "Keeper Password Manager"
     description = "Keeper vault record read/write via Commander SDK"
-    required_package = ("keepercommander", "secretzero[keeper]")
+    required_package = (
+        "keepercommander",
+        "secretzero[keeper] temporarily unpublished pending patched Pillow",
+    )
     auth_class = KeeperAuth
     auth_methods = {
         "token": "Use KEEPER_CONFIG_FILE or auth.config.config_file",
@@ -321,9 +325,12 @@ class KeeperProvider(BaseProvider):
 
     @staticmethod
     def _apply_field(record: Any, field_name: str, value: str) -> None:
-        from keepercommander import vault
+        try:
+            from keepercommander import vault
+        except ImportError:
+            vault = None
 
-        if isinstance(record, vault.PasswordRecord):
+        if vault is not None and isinstance(record, vault.PasswordRecord):
             if field_name == "login":
                 record.login = value
                 return
@@ -339,7 +346,7 @@ class KeeperProvider(BaseProvider):
             record.set_custom_value(field_name, value)
             return
 
-        if isinstance(record, vault.TypedRecord):
+        if vault is not None and isinstance(record, vault.TypedRecord):
             typed_field = record.get_typed_field(field_name)
             if typed_field is None:
                 record.fields.append(vault.TypedField.new_field(field_name, value))
@@ -458,7 +465,9 @@ class KeeperProvider(BaseProvider):
             count = len(params.record_cache)
             return True, f"Connected to Keeper vault ({count} records cached)"
         except ImportError:
-            return False, "keepercommander not installed (pip install secretzero[keeper])"
+            return False, (
+                "keepercommander not installed (secretzero[keeper] extra temporarily unpublished)"
+            )
         except Exception as exc:
             return False, str(exc)
 

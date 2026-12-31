@@ -28,6 +28,8 @@ The Secretfile is a YAML file that defines all aspects of your secret management
 # yaml-language-server: $schema=https://github.com/zloeber/SecretZero/raw/refs/heads/main/Secretfile.schema.json
 version: '1.0'              # Required: Schema version
 variables: {}               # Optional: Variables for interpolation
+defaults: {}                # Optional: Secretfile-wide defaults, including fingerprint
+fingerprint: {}             # Optional: Global fingerprint policy
 environments: {}            # Optional: Named environment lanes
 target_profiles: {}         # Optional: Reusable target defaults by lane
 metadata: {}                # Optional: Project metadata
@@ -538,9 +540,9 @@ targets:
   - provider: vault
     kind: vault_kv
     config:
-      path: secret/data/app/db       # KV path (v2 API)
-      key: password                  # Key within secret
-      mount: secret                  # Mount point (default: secret)
+      path: app/db                   # KV path (v2 API)
+      field: password                # Optional key within the secret
+      mount_point: secret            # Mount point (default: secret)
       metadata:                      # Optional metadata
         max_versions: 10
         cas_required: false

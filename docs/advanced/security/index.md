@@ -8,3 +8,4 @@ Guidance for securing SecretZero deployments and operational workflows.
 - [Audit Logs](audit-logs.md)
 - [Compliance](compliance.md)
 - [Best Practices](best-practices.md)
+- [Fingerprint Policies](../../user-guide/fingerprint-policies.md)

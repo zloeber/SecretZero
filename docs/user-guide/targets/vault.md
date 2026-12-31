@@ -212,6 +212,8 @@ targets:
       path: string          # Secret path (required)
       mount_point: string   # KV mount point (optional, default: "secret")
       version: integer      # KV version: 1 or 2 (optional, default: 2)
+      field: string         # Optional key within the path (merge + CAS on v2)
+      value_field: string   # Optional retrieve/store dot path when field is unset
 ```
 
 ### Configuration Options
@@ -221,37 +223,8 @@ targets:
 | `path` | string | Yes | - | Secret path in KV engine (e.g., `"myapp/config"`) |
 | `mount_point` | string | No | `"secret"` | KV mount point path |
 | `version` | integer | No | `2` | KV engine version: `1` or `2` |
-| `key` | string | No | `"value"` | KV v2 field name within the path. When set, sync writes this one field and retrieve returns it; multiple secrets can share one path (writes merge, they do not overwrite each other) |
-| `value_field` | string | No | - | Dot path selecting a field of a dict/JSON payload on retrieve (e.g., `creds.token`) |
-
-### Sharing One Path Across Secrets (KV v2)
-
-Multiple `Secret` entries can target the same KV v2 path with different `key`
-values. Each secret writes its own field; SecretZero reads the current field
-map, merges, and writes back with a check-and-set version, so concurrent
-secrets do not clobber each other:
-
-```yaml
-secrets:
-  - name: TLS_CHAIN
-    kind: script
-    config: {command: ./export.sh, args: [chain]}
-    targets:
-      - provider: vault
-        kind: kv
-        config: {mount_point: kv, path: app/tls/example, key: chain}
-  - name: TLS_KEY
-    kind: script
-    config: {command: ./export.sh, args: [key]}
-    targets:
-      - provider: vault
-        kind: kv
-        config: {mount_point: kv, path: app/tls/example, key: key}
-```
-
-After sync, `vault kv get kv/app/tls/example` returns both `chain` and `key`
-fields. Without `key`, string secrets are stored under the `value` field and
-dict/JSON payloads are stored with their own field names.
+| `field` | string | No | — | Own a single key inside the path. Without `field`, scalar values are stored as `{"value": ...}` and replace the whole map. With `field`, SecretZero read-merges that key. On KV v2 the write uses check-and-set (CAS) so concurrent writers fail instead of silently clobbering siblings. KV v1 has no CAS (last-writer-wins RMW). Lockfile target ids become `vault/kv/<path>#<field>`. |
+| `value_field` | string | No | — | Dot path into a dict/JSON payload. Used on retrieve when `field` is unset, and on store to write the extracted leaf. SyncEngine already JSON-encodes dict sources; Vault decodes those strings back into KV fields when `field` is unset. |
 
 ### Path Structure
 
@@ -307,6 +280,48 @@ secrets:
           mount_point: secret
           version: 2
 ```
+
+### Multi-field path (optional `field`)
+
+Seed several named keys at one KV path without overwriting siblings. Each secret owns one `field`; KV v2 writes use CAS:
+
+```yaml
+providers:
+  vault:
+    kind: vault
+    auth:
+      kind: ambient
+
+secrets:
+  - name: TLS_CHAIN
+    kind: script
+    config:
+      command: ./export.sh
+      args: [chain]
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: chain
+  - name: TLS_KEY
+    kind: script
+    config:
+      command: ./export.sh
+      args: [key]
+    targets:
+      - provider: vault
+        kind: kv
+        config:
+          path: app/tls/example
+          mount_point: kv
+          version: 2
+          field: key
+```
+
+After sync, `vault kv get kv/app/tls/example` shows both `chain` and `key`. Omit `field` to keep the previous whole-path `{"value": ...}` behavior.
 
 ### KV v1 Usage
 

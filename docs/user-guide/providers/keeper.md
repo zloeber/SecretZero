@@ -5,9 +5,11 @@ The `keeper` provider reads and writes **Password Manager vault records** using 
 
 ## Install
 
-```bash
-uv tool install "secretzero[keeper]"
-```
+The `secretzero[keeper]` extra is temporarily unpublished. `keepercommander`
+depends on `fpdf2` and Pillow 13.0.0, which currently fails `pip-audit`
+(CVE-2026-137940) with no patched Pillow release. The provider and
+`keeper_record` target remain in the tree; restore `keepercommander` on the
+`keeper` and `all` extras after Pillow 13.1.0 ships.
 
 ## Authentication
 

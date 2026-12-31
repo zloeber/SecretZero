@@ -29,6 +29,8 @@ Do not duplicate target sync-state logic in renderers. Use shared helpers in `sr
 - `lock_hash_for_target(...)`
 - `sync_state_for_target(...)`
 - `sync_state_for_secret_target(...)`
+- `target_tracked_in_lockfile(...)`
+- `verification_for_entry(...)`
 
 ## Steps
 1. Implement lockfile state logic once in `lockfile_state.py`.

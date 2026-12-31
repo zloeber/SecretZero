@@ -37,3 +37,4 @@ last_updated: 2026-08-21
 - [ ] `pytest tests/test_mcp_server.py` passes
 - [ ] `secretzero-mcp --generate-config` emits valid JSON
 - [ ] Tool responses contain hashes/metadata only
+- [ ] Policy `none` omits fingerprints and reports `verification` (`unknown` unless a stronger check succeeded)
